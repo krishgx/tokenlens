@@ -25,6 +25,7 @@ import {
   workspaces,
 } from './schema.ts'
 import { clickhouseClient, type RequestLogRow } from '../clickhouse/client.ts'
+import { toClickhouseDateTime64 } from '../clickhouse/timestamp.ts'
 import { dragonflyClient } from '../dragonfly/client.ts'
 import { encrypt, hashVirtualKeyId } from '../services/keyVault.ts'
 
@@ -57,8 +58,11 @@ type DemoKey = {
   weight: number
   models: Array<[model: string, share: number]>
   tokens: { in: [number, number]; out: [number, number] }
-  /** Cap is derived so month-to-date spend lands at this share of it (null = no cap). */
-  capAtPct: number | null
+  /**
+   * Cap is derived so the key's expected full-month spend lands at this share of
+   * it (null = no cap). Above 1 means the key is on course to hit its cap.
+   */
+  monthEndShareOfCap: number | null
 }
 
 const DEMO_KEYS: DemoKey[] = [
@@ -70,7 +74,7 @@ const DEMO_KEYS: DemoKey[] = [
     weight: 0.42,
     models: [['gpt-4o', 0.35], ['gpt-4o-mini', 0.65]],
     tokens: { in: [400, 3200], out: [120, 900] },
-    capAtPct: 0.62,
+    monthEndShareOfCap: 0.78,
   },
   {
     name: 'support-agent',
@@ -80,7 +84,7 @@ const DEMO_KEYS: DemoKey[] = [
     weight: 0.24,
     models: [['claude-3-5-sonnet-20241022', 0.7], ['claude-3-5-haiku-20241022', 0.3]],
     tokens: { in: [1200, 6000], out: [200, 1200] },
-    capAtPct: 0.48,
+    monthEndShareOfCap: 0.86,
   },
   {
     name: 'analytics-pipeline',
@@ -90,7 +94,7 @@ const DEMO_KEYS: DemoKey[] = [
     weight: 0.22,
     models: [['gpt-4o-mini', 0.8], ['gpt-4o', 0.2]],
     tokens: { in: [2000, 9000], out: [60, 400] },
-    capAtPct: 0.91,
+    monthEndShareOfCap: 1.12,
   },
   {
     name: 'staging',
@@ -100,7 +104,7 @@ const DEMO_KEYS: DemoKey[] = [
     weight: 0.12,
     models: [['gemini-1.5-flash', 0.75], ['gemini-1.5-pro', 0.25]],
     tokens: { in: [300, 2500], out: [80, 700] },
-    capAtPct: null,
+    monthEndShareOfCap: null,
   },
 ]
 
@@ -140,10 +144,6 @@ function pickWeighted<T>(items: Array<{ value: T; weight: number }>): T {
     if (r <= 0) return i.value
   }
   return items[items.length - 1]!.value
-}
-
-function chTimestamp(d: Date): string {
-  return d.toISOString().replace('T', ' ').replace('Z', '')
 }
 
 function monthKey(d = new Date()): string {
@@ -284,6 +284,11 @@ const now = new Date()
 const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1))
 const rows: RequestLogRow[] = []
 const mtdByKey = new Map<string, number>()
+// Trailing 30 days per key: the basis for caps, so they look right on any day
+// of the month (month-to-date spend is near zero in the first days).
+const TRAILING_DAYS = 30
+const trailingStart = new Date(now.getTime() - TRAILING_DAYS * 86_400_000)
+const trailingByKey = new Map<string, number>()
 
 for (let d = DAYS - 1; d >= 0; d--) {
   const day = new Date(now)
@@ -333,9 +338,10 @@ for (let d = DAYS - 1; d >= 0; d--) {
       cost_usd: Number(cost.toFixed(6)),
       latency_ms: latency,
       status_code: status,
-      created_at: chTimestamp(ts),
+      created_at: toClickhouseDateTime64(ts),
     })
     if (ts >= monthStart) mtdByKey.set(keyId, (mtdByKey.get(keyId) ?? 0) + cost)
+    if (ts >= trailingStart) trailingByKey.set(keyId, (trailingByKey.get(keyId) ?? 0) + cost)
   }
 }
 
@@ -351,22 +357,33 @@ for (let i = 0; i < rows.length; i += 5000) {
 // Counters must agree with the logs above, or Budgets and Overview would disagree.
 
 const ttl = 35 * 24 * 60 * 60
+const daysInMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0)).getUTCDate()
+/** Expected spend for the whole current month at the trailing 30 day rate. */
+const expectedMonth = (trailing: number) => (trailing / TRAILING_DAYS) * daysInMonth
+/** Round like a person would set a cap, but finely enough to keep the target share. */
+const roundCap = (raw: number) => (raw < 100 ? Math.max(1, Math.round(raw)) : Math.round(raw / 5) * 5)
+// A cap the gateway enforced can never sit below what was already spent.
+const HEADROOM = 0.97
+
 let wsMtd = 0
+let wsExpected = 0
 for (const k of DEMO_KEYS) {
   const id = keyIdByName.get(k.name)!
   const spend = mtdByKey.get(id) ?? 0
+  const expected = expectedMonth(trailingByKey.get(id) ?? 0)
   wsMtd += spend
+  wsExpected += expected
   await dragonflyClient.set(`spend:key:${month}:${id}`, spend.toFixed(6), 'EX', ttl)
-  if (k.capAtPct != null) {
-    const raw = spend / k.capAtPct
-    // Round like a person would set a cap, but finely enough to keep the target share.
-    const cap = raw < 100 ? Math.max(1, Math.round(raw)) : Math.round(raw / 5) * 5
+  if (k.monthEndShareOfCap != null) {
+    const cap = roundCap(Math.max(expected / k.monthEndShareOfCap, spend / HEADROOM))
     await db.update(virtual_keys).set({ budget_cap: cap.toFixed(4) }).where(eq(virtual_keys.id, id))
   }
 }
 await dragonflyClient.incrbyfloat(`spend:ws:${month}:${wsId}`, wsMtd)
 await dragonflyClient.expire(`spend:ws:${month}:${wsId}`, ttl)
-const wsCap = Math.max(50, Math.ceil(wsMtd / 0.68 / 50) * 50)
+// Workspace runs slightly ahead of its cap, so pacing and forecast have a story to tell.
+const WS_MONTH_END_SHARE_OF_CAP = 1.04
+const wsCap = Math.max(50, Math.round(Math.max(wsExpected / WS_MONTH_END_SHARE_OF_CAP, wsMtd / HEADROOM) / 10) * 10)
 await db.update(workspaces).set({ budget_cap: wsCap.toFixed(4) }).where(eq(workspaces.id, wsId))
 
 // ─── Alerts, teammates, invite ──────────────────────────────────────────────

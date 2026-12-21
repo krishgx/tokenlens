@@ -29,3 +29,11 @@ Thumbs.db
 
 # Vercel CLI link metadata
 .vercel/
+
+# Local demo runner logs and pid files (scripts/demo.sh)
+.demo-logs/
+
+# Local editor/agent artifacts and generated reports
+.nodeterm/
+.agents/
+output/

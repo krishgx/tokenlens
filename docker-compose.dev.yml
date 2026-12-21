@@ -2,7 +2,7 @@ services:
   postgres:
     image: postgres:16-alpine
     ports:
-      - "5432:5432"
+      - "${POSTGRES_PORT:-5432}:5432"
     environment:
       POSTGRES_DB: tokenlens
       POSTGRES_USER: tokenlens
@@ -20,8 +20,8 @@ services:
   clickhouse:
     image: clickhouse/clickhouse-server:24
     ports:
-      - "8123:8123"
-      - "9000:9000"
+      - "${CLICKHOUSE_HTTP_PORT:-8123}:8123"
+      - "${CLICKHOUSE_NATIVE_PORT:-9000}:9000"
     volumes:
       - ch_data:/var/lib/clickhouse
     networks:
@@ -32,7 +32,7 @@ services:
     # BullMQ Lua scripts access undeclared keys; required for queues to work
     command: ["dragonfly", "--logtostderr", "--default_lua_flags=allow-undeclared-keys"]
     ports:
-      - "6379:6379"
+      - "${DRAGONFLY_PORT:-6379}:6379"
     ulimits:
       memlock: -1
     volumes:

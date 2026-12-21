@@ -51,6 +51,19 @@ Broken/stubbed: none — budgetEnforcer now does atomic INCRBYFLOAT reserve-then
 Shared subpath exports: @tokenlens/shared/keyVault, @tokenlens/shared/virtualKeyRepo, @tokenlens/shared/pricingRepo, @tokenlens/shared/clickhouse/writer, @tokenlens/shared/clickhouse/queries, @tokenlens/shared/queues/definitions, @tokenlens/shared/queues/types, @tokenlens/shared/workspaceRepo, @tokenlens/shared/workspaceMemberRepo, @tokenlens/shared/alertConfigRepo, @tokenlens/shared/inviteRepo, @tokenlens/shared/services/budgetService, @tokenlens/shared/services/budgetStatusService, @tokenlens/shared/services/ssrfGuard.
 Next session: request logs table (Developer View) — Day 20
 
+## Local demo runbook (added 2026-12-03)
+- Start everything: `bun run demo` (= `scripts/demo.sh up`). Status: `bun run demo:status`. Refresh demo data: `bun run demo:seed`. Stop apps: `bun run demo:down`.
+- Web runs on http://localhost:3200 (3000 and 3100 belong to other local projects), gateway on 8787.
+- The `.env` files point at default ports 5432 / 6379, which other projects' containers use. TokenLens data containers (`tokenlens-alt-*`) publish Postgres 15432, ClickHouse 18123, DragonflyDB 16379; `scripts/demo.sh` passes those in. Plain `bun dev` would hit the wrong databases.
+- Demo login is in `demo-account.local` (git-ignored). Demo data comes from `packages/shared/src/db/seedDemo.ts` (real rows, caps sized from the trailing 30 days).
+- No real provider key and no email key are configured locally: gateway calls end in a generic 502 (and are logged as failed), invites are shared by "Copy link".
+
+## State after the 2026-12-03 demo-readiness pass (uncommitted at time of writing)
+- Fixed: request logs reach ClickHouse (timestamp format), blocked (429) and failed (502/499) requests are logged with exact spend accounting, key delete and cap changes apply immediately (cache invalidation), `tl-vk-<uuid>` and bare uuid tokens both accepted, 2 MiB body limit, streamed requests metered for all three providers, latency stats count served requests only, free tier quota counts served requests only.
+- Fixed: invites work without email (copyable link), login/register honour `?callbackUrl=`, sign-up name is stored, active workspace cookie `tl_ws` + sidebar workspace switcher, explicit "Accept invite" step, server-side CSV export at `GET /api/export/requests`, readable form errors, gateway URL from `NEXT_PUBLIC_GATEWAY_URL`, chart label fixes.
+- Tests: gateway 134 / shared 128 / web 121 / worker 37, tsc clean.
+- Known gaps, deliberately left (local demo only, owner's call on 2026-12-03): a key's secret equals its database id and `virtualKey.list` returns it to every member; admin controls are visible to members (server rejects with "Admin role required"); nobody can be promoted to admin; sign-up has no email verification; ClickhouseWriter drops rows during a long ClickHouse outage; a stale second tab acts on the newly active workspace; interrupted streams cost $0; Gemini streaming is not real SSE; plan limits on the Billing page are not enforced; no phone layout for the dashboard; provider 429s count as "blocked"; model pricing rows cover older models only (unpriced models log $0).
+
 ## Do not touch
 - `packages/shared/src/db/schema.ts` — only via drizzle-kit migrate
 - `gateway/src/providers/*` — follow existing provider module pattern exactly

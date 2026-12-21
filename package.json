@@ -8,7 +8,11 @@
     "test": "turbo test",
     "typecheck": "turbo typecheck",
     "deploy:web": "bunx vercel@latest",
-    "seed:demo": "bun --env-file=worker/.env packages/shared/src/db/seedDemo.ts"
+    "seed:demo": "bun --env-file=worker/.env packages/shared/src/db/seedDemo.ts",
+    "demo": "bash scripts/demo.sh up",
+    "demo:status": "bash scripts/demo.sh status",
+    "demo:seed": "bash scripts/demo.sh seed",
+    "demo:down": "bash scripts/demo.sh down"
   },
 
   "devDependencies": {
