@@ -82,6 +82,40 @@ describe('workspaceRepo', () => {
     expect(txCalled).toBe(true)
   })
 
+  test('createWithAdmin stores the sign-up name and names the workspace after the first name', async () => {
+    const inserted: unknown[] = []
+    mockDb.transaction = async (fn) => {
+      const tx = {
+        insert: (_table: unknown) => {
+          const chain = makeInsertChain([BASE_WORKSPACE as AnyRow])
+          return { ...chain, values: (vals: unknown) => (inserted.push(vals), chain) }
+        },
+      }
+      return fn(tx)
+    }
+
+    await createWithAdmin('user-001', 'olivia.o@example.com', '  Olivia   Owner ')
+    expect(inserted[0]).toEqual({ name: "Olivia's workspace" })
+    expect(inserted[1]).toEqual({ id: 'user-001', email: 'olivia.o@example.com', name: 'Olivia Owner' })
+  })
+
+  test('createWithAdmin falls back to the email prefix when no name is given', async () => {
+    const inserted: unknown[] = []
+    mockDb.transaction = async (fn) => {
+      const tx = {
+        insert: (_table: unknown) => {
+          const chain = makeInsertChain([BASE_WORKSPACE as AnyRow])
+          return { ...chain, values: (vals: unknown) => (inserted.push(vals), chain) }
+        },
+      }
+      return fn(tx)
+    }
+
+    await createWithAdmin('user-002', 'bob@example.com', '   ')
+    expect(inserted[0]).toEqual({ name: "bob's workspace" })
+    expect(inserted[1]).toEqual({ id: 'user-002', email: 'bob@example.com', name: null })
+  })
+
   test('findByUserId returns null when no rows', async () => {
     const result = await findByUserId('user-999')
     expect(result).toBeNull()

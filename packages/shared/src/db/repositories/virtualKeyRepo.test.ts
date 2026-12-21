@@ -50,7 +50,7 @@ const mockDb = {
     set: (_v: unknown) => ({
       where: (cond: unknown) => {
         _capturedUpdateWhere = cond
-        return Promise.resolve()
+        return { returning: (_cols?: unknown) => Promise.resolve([..._selectRows]) }
       },
     }),
   }),
@@ -109,5 +109,17 @@ describe('softDelete', () => {
     expect(cond._op).toBe('and')
     expect(cond.conds.some((c) => c.val === 'vk-id-99')).toBe(true)
     expect(cond.conds.some((c) => c.val === 'ws-id-77')).toBe(true)
+    // Only active keys are deactivated, so a repeat delete reports not found.
+    expect(cond.conds.some((c) => c.val === true)).toBe(true)
+  })
+
+  test('returns true when a row was deactivated', async () => {
+    _selectRows = [{ id: 'vk-id-99' }]
+    expect(await softDelete('vk-id-99', 'ws-id-77')).toBe(true)
+  })
+
+  test('returns false when no row matched (wrong workspace or unknown id)', async () => {
+    _selectRows = []
+    expect(await softDelete('vk-id-99', 'ws-other')).toBe(false)
   })
 })

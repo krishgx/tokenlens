@@ -1,5 +1,6 @@
 import { eq, and, desc } from 'drizzle-orm'
 import { db } from '../client.ts'
+import { dragonflyClient } from '../../dragonfly/client.ts'
 import { virtual_keys } from '../schema.ts'
 import type { VirtualKey, NewVirtualKey } from '../schema.ts'
 import { AppError } from '../../errors.ts'
@@ -30,11 +31,28 @@ export async function create(data: NewVirtualKey): Promise<VirtualKey> {
   return row
 }
 
-export async function softDelete(id: string, workspaceId: string): Promise<void> {
-  await db
+/** Deactivates an active key in the workspace. Returns false if nothing matched. */
+export async function softDelete(id: string, workspaceId: string): Promise<boolean> {
+  const rows = await db
     .update(virtual_keys)
     .set({ is_active: false })
-    .where(and(eq(virtual_keys.id, id), eq(virtual_keys.workspace_id, workspaceId)))
+    .where(
+      and(
+        eq(virtual_keys.id, id),
+        eq(virtual_keys.workspace_id, workspaceId),
+        eq(virtual_keys.is_active, true),
+      ),
+    )
+    .returning({ id: virtual_keys.id })
+  return rows.length > 0
+}
+
+/**
+ * Drops the gateway's cached key context (`vk:{id}`, written by the gateway's
+ * virtualKeyResolver) so the next request re-reads the key from Postgres.
+ */
+export async function invalidateCachedContext(id: string): Promise<void> {
+  await dragonflyClient.del(`vk:${id}`)
 }
 
 export async function updateBudget(

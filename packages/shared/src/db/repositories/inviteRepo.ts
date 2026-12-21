@@ -35,8 +35,14 @@ export async function findByToken(token: string): Promise<WorkspaceInvite | null
   return rows[0] ?? null
 }
 
-export async function accept(token: string, userId: string): Promise<void> {
-  await db.transaction(async (tx) => {
+/**
+ * Marks the invite accepted and adds the user to its workspace. Returns the
+ * workspace id. Safe under concurrent calls: the membership insert ignores the
+ * (workspace_id, user_id) primary-key conflict instead of failing, and an
+ * existing member keeps their current role.
+ */
+export async function accept(token: string, userId: string): Promise<{ workspaceId: string }> {
+  return db.transaction(async (tx) => {
     const rows = await tx
       .select()
       .from(workspace_invites)
@@ -64,17 +70,22 @@ export async function accept(token: string, userId: string): Promise<void> {
       .limit(1)
 
     if (existingRows.length === 0) {
-      await tx.insert(workspace_members).values({
-        workspace_id: invite.workspace_id,
-        user_id: userId,
-        role: invite.role,
-      })
+      await tx
+        .insert(workspace_members)
+        .values({
+          workspace_id: invite.workspace_id,
+          user_id: userId,
+          role: invite.role,
+        })
+        .onConflictDoNothing()
     }
 
     await tx
       .update(workspace_invites)
       .set({ accepted_at: new Date() })
-      .where(eq(workspace_invites.token, token))
+      .where(and(eq(workspace_invites.token, token), isNull(workspace_invites.accepted_at)))
+
+    return { workspaceId: invite.workspace_id }
   })
 }
 

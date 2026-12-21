@@ -90,7 +90,7 @@ const mockDb = {
       insert: (_table: unknown) => ({
         values: (vals: AnyRow) => {
           txInsertValues = vals
-          return Promise.resolve()
+          return { onConflictDoNothing: () => Promise.resolve() }
         },
       }),
       update: (_table: unknown) => ({

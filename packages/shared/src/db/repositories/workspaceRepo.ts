@@ -3,16 +3,29 @@ import { db } from '../client.ts'
 import { dragonflyClient } from '../../dragonfly/client.ts'
 import { workspaces, workspace_members, users } from '../schema.ts'
 import type { Workspace, NewWorkspace } from '../schema.ts'
+import type { WorkspaceRole } from '../../types.ts'
+import type { WorkspaceMembership } from '../../services/workspaceSelection.ts'
 
-export async function createWithAdmin(userId: string, userEmail: string): Promise<Workspace> {
-  const workspaceName = `${userEmail.split('@')[0]}'s workspace`
+/** "Olivia's workspace" from the sign-up name, or "olivia.o's workspace" from the email when no name was given. */
+export function defaultWorkspaceName(userEmail: string, userName?: string | null): string {
+  const firstName = userName?.trim().split(/\s+/)[0]?.slice(0, 60)
+  return `${firstName || userEmail.split('@')[0]}'s workspace`
+}
+
+export async function createWithAdmin(
+  userId: string,
+  userEmail: string,
+  userName?: string | null,
+): Promise<Workspace> {
+  const name = userName?.trim().replace(/\s+/g, ' ') || null
+  const workspaceName = defaultWorkspaceName(userEmail, name)
   return db.transaction(async (tx) => {
     const [workspace] = await tx.insert(workspaces).values({ name: workspaceName } satisfies NewWorkspace).returning()
     if (!workspace) throw new Error('Workspace insert returned no rows')
-    // Insert shared user row — may already exist on retry, use onConflictDoNothing
+    // Insert shared user row. It may already exist on retry; existing rows are left untouched.
     await tx
       .insert(users)
-      .values({ id: userId, email: userEmail })
+      .values({ id: userId, email: userEmail, name })
       .onConflictDoNothing()
     await tx.insert(workspace_members).values({
       workspace_id: workspace.id,
@@ -34,6 +47,20 @@ export async function findByUserId(userId: string): Promise<Workspace | null> {
     .orderBy(asc(workspace_members.created_at))
     .limit(1)
   return rows[0]?.workspace ?? null
+}
+
+/**
+ * Every workspace the user belongs to, with their role in each, oldest
+ * membership first (ties broken by workspace id so the order is stable).
+ */
+export async function listMembershipsForUser(userId: string): Promise<WorkspaceMembership[]> {
+  const rows = await db
+    .select({ workspace: workspaces, role: workspace_members.role })
+    .from(workspace_members)
+    .innerJoin(workspaces, eq(workspace_members.workspace_id, workspaces.id))
+    .where(eq(workspace_members.user_id, userId))
+    .orderBy(asc(workspace_members.created_at), asc(workspace_members.workspace_id))
+  return rows.map((r) => ({ workspace: r.workspace, role: r.role as WorkspaceRole }))
 }
 
 export async function findById(id: string): Promise<Workspace | null> {

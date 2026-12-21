@@ -41,7 +41,8 @@ export async function listMembers(workspaceId: string): Promise<
   return rows.map((r) => ({
     userId: r.userId,
     email: r.email,
-    name: r.name,
+    // Blank names count as missing so the UI falls back to the email.
+    name: r.name?.trim() || null,
     role: r.role as WorkspaceRole,
     joinedAt: r.joinedAt ?? new Date(),
   }))

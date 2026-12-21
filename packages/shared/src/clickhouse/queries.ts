@@ -160,8 +160,10 @@ export async function getSummaryStats(
         created_at >= now() - INTERVAL {days: UInt32} DAY AS is_current,
         sum(cost_usd)                                   AS total_cost,
         count()                                         AS total_requests,
-        avg(latency_ms)                                 AS avg_latency_ms,
-        quantile(0.95)(latency_ms)                      AS p95_latency_ms,
+        -- Latency covers served requests only: blocked (429, latency 0) and
+        -- failed rows would drag the figures down.
+        avgIf(latency_ms, status_code < 400)            AS avg_latency_ms,
+        quantileIf(0.95)(latency_ms, status_code < 400) AS p95_latency_ms,
         uniq(model)                                     AS unique_models,
         sum(tokens_in)                                  AS tokens_in,
         sum(tokens_out)                                 AS tokens_out,
@@ -361,8 +363,9 @@ export async function getRequestStats(
         count()                                            AS total,
         countIf(status_code >= 400 AND status_code != 429) AS failed,
         countIf(status_code = 429)                         AS blocked,
-        quantile(0.5)(latency_ms)                          AS p50,
-        quantile(0.95)(latency_ms)                         AS p95,
+        -- Latency covers served requests only (see getSummaryStats).
+        quantileIf(0.5)(latency_ms, status_code < 400)     AS p50,
+        quantileIf(0.95)(latency_ms, status_code < 400)    AS p95,
         sum(cost_usd)                                      AS total_cost
       FROM request_logs
       WHERE ${conditions.join('\n        AND ')}
@@ -491,6 +494,86 @@ export async function getRequestLogCount(
   return Number(rows[0]?.total ?? 0)
 }
 
+export type RequestLogExportRow = {
+  requestId: string
+  provider: string
+  model: string
+  tokensIn: number
+  tokensOut: number
+  costUsd: number
+  latencyMs: number
+  statusCode: number
+  envTag: string
+  featureTag: string
+  userIdTag: string
+  /** UTC, as ClickHouse prints DateTime64(3, 'UTC'): 'YYYY-MM-DD HH:mm:ss.SSS'. */
+  createdAt: string
+}
+
+/**
+ * Streams every request log matching `filters` (newest first, at most
+ * `maxRows`) in the batches ClickHouse sends them, so a large export never
+ * sits in memory as a whole. Uses the same WHERE builder as getRequestLogs and
+ * getRequestLogCount, so an export always matches what the table shows.
+ *
+ * The query is sent before this resolves, so connection and query errors
+ * reject here rather than mid-stream. Ending iteration early (break, return,
+ * or `abortSignal`) closes the ClickHouse response.
+ */
+export async function streamRequestLogsForExport(
+  workspaceId: string,
+  filters: RequestLogFilters,
+  options: { maxRows: number; abortSignal?: AbortSignal }
+): Promise<AsyncGenerator<RequestLogExportRow[], void, undefined>> {
+  const { conditions, params } = buildConditions(workspaceId, filters)
+  params.maxRows = options.maxRows
+
+  const resultSet = await clickhouseClient.query({
+    query: `
+      SELECT
+        request_id, provider, model,
+        tokens_in, tokens_out, cost_usd,
+        latency_ms, status_code,
+        env_tag, feature_tag, user_id_tag,
+        created_at
+      FROM request_logs
+      WHERE ${conditions.join('\n        AND ')}
+      ORDER BY created_at DESC
+      LIMIT {maxRows: UInt32}
+    `,
+    query_params: params,
+    format: 'JSONEachRow',
+    ...(options.abortSignal ? { abort_signal: options.abortSignal } : {}),
+  })
+
+  async function* batches(): AsyncGenerator<RequestLogExportRow[], void, undefined> {
+    try {
+      for await (const chunk of resultSet.stream()) {
+        yield (chunk as Array<{ json<T>(): T }>).map((row) => {
+          const r = row.json<RequestLogRow>()
+          return {
+            requestId: r.request_id,
+            provider: r.provider,
+            model: r.model,
+            tokensIn: Number(r.tokens_in),
+            tokensOut: Number(r.tokens_out),
+            costUsd: Number(r.cost_usd),
+            latencyMs: Number(r.latency_ms),
+            statusCode: Number(r.status_code),
+            envTag: r.env_tag,
+            featureTag: r.feature_tag,
+            userIdTag: r.user_id_tag,
+            createdAt: r.created_at,
+          }
+        })
+      }
+    } finally {
+      resultSet.close()
+    }
+  }
+  return batches()
+}
+
 export async function getPerCustomerCost(
   workspaceId: string,
   days: number
@@ -513,7 +596,7 @@ export async function getPerCustomerCost(
         sumIf(cost_usd, is_current)       AS total_cost,
         countIf(is_current)               AS request_count,
         avgIf(cost_usd, is_current)       AS avg_cost_per_req,
-        avgIf(latency_ms, is_current)     AS avg_latency_ms,
+        avgIf(latency_ms, is_current AND status_code < 400) AS avg_latency_ms,
         topKIf(1)(model, is_current)[1]   AS top_model,
         sumIf(cost_usd, NOT is_current)   AS prior_cost
       FROM (
@@ -537,7 +620,8 @@ export async function getPerCustomerCost(
     totalCost: Number(r.total_cost),
     requestCount: Number(r.request_count),
     avgCostPerReq: Number(r.avg_cost_per_req),
-    avgLatencyMs: Number(r.avg_latency_ms),
+    // A customer with only failed or blocked requests has no latency (NaN/null).
+    avgLatencyMs: Number(r.avg_latency_ms) || 0,
     topModel: r.top_model,
     priorCost: Number(r.prior_cost),
   }))
