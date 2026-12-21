@@ -32,8 +32,10 @@ mock.module('@tokenlens/shared/virtualKeyRepo', () => ({ findById: mockFindById 
 
 const { virtualKeyResolver } = await import('./virtualKeyResolver.ts')
 
+const KEY_ID = '0f8b6d1e-2a3c-4b5d-8e9f-a0b1c2d3e4f5'
+
 const BASE_KEY = {
-  id: 'tl-vk-aabbccdd1122334455667788',
+  id: KEY_ID,
   workspace_id: 'ws-abc',
   name: 'Test Key',
   provider: 'openai',
@@ -43,7 +45,7 @@ const BASE_KEY = {
   created_at: new Date(),
 }
 
-const BEARER = 'Bearer tl-vk-aabbccdd1122334455667788'
+const BEARER = `Bearer tl-vk-${KEY_ID}`
 
 function makeApp() {
   const app = new Hono<{ Variables: Record<string, unknown> }>()
@@ -71,12 +73,12 @@ describe('cache hit path', () => {
   test('next() called and findById NOT called on cache hit', async () => {
     const cached = {
       workspaceId: 'ws-cached',
-      virtualKeyId: 'tl-vk-aabbccdd1122334455667788',
+      virtualKeyId: KEY_ID,
       encryptedKey: 'enc-cached',
       provider: 'openai',
       budgetCap: null,
     }
-    _cacheData['vk:tl-vk-aabbccdd1122334455667788'] = JSON.stringify(cached)
+    _cacheData[`vk:${KEY_ID}`] = JSON.stringify(cached)
 
     const res = await makeApp().request('/test', {
       method: 'POST',
@@ -89,9 +91,9 @@ describe('cache hit path', () => {
   })
 
   test('cache hit decrypts encryptedKey per request', async () => {
-    _cacheData['vk:tl-vk-aabbccdd1122334455667788'] = JSON.stringify({
+    _cacheData[`vk:${KEY_ID}`] = JSON.stringify({
       workspaceId: 'ws-cached',
-      virtualKeyId: 'tl-vk-aabbccdd1122334455667788',
+      virtualKeyId: KEY_ID,
       encryptedKey: 'enc-cached',
       provider: 'openai',
       budgetCap: null,
@@ -107,9 +109,9 @@ describe('cache hit path', () => {
   })
 
   test('legacy cache shape without encryptedKey falls through to DB and rewrites entry', async () => {
-    _cacheData['vk:tl-vk-aabbccdd1122334455667788'] = JSON.stringify({
+    _cacheData[`vk:${KEY_ID}`] = JSON.stringify({
       workspaceId: 'ws-stale',
-      virtualKeyId: 'tl-vk-aabbccdd1122334455667788',
+      virtualKeyId: KEY_ID,
       realApiKey: 'sk-plaintext-legacy',
       provider: 'openai',
       budgetCap: null,
@@ -166,6 +168,29 @@ describe('cache miss path', () => {
   })
 })
 
+describe('token formats', () => {
+  for (const [label, token] of [
+    ['tl-vk-<uuid>', `tl-vk-${KEY_ID}`],
+    ['bare <uuid>', KEY_ID],
+    ['uppercase uuid', `tl-vk-${KEY_ID.toUpperCase()}`],
+  ] as const) {
+    test(`${label} resolves to the bare uuid for lookup, cache key and ctx`, async () => {
+      _dbRow = { ...BASE_KEY, id: KEY_ID }
+
+      const res = await makeApp().request('/test', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      })
+      expect(res.status).toBe(200)
+      expect(mockDragonflyGet).toHaveBeenCalledWith(`vk:${KEY_ID}`)
+      expect(mockFindById).toHaveBeenCalledWith(KEY_ID)
+      expect((mockDragonflySetex.mock.calls[0] as [string, number, string])[0]).toBe(`vk:${KEY_ID}`)
+      const body = (await res.json()) as { ctx: { virtualKeyId: string } }
+      expect(body.ctx.virtualKeyId).toBe(KEY_ID)
+    })
+  }
+})
+
 describe('auth failures', () => {
   test('missing Authorization header → 401', async () => {
     const res = await makeApp().request('/test', { method: 'POST' })
@@ -183,6 +208,27 @@ describe('auth failures', () => {
     expect(mockDragonflyGet.mock.calls).toHaveLength(0)
     expect(mockFindById.mock.calls).toHaveLength(0)
   })
+
+  for (const token of [
+    'tl-vk-deadbeef00',
+    'tl-vk-',
+    'tl-vk-aabbccdd1122334455667788',
+    `tl-vk-${KEY_ID}x`,
+    `tl-vk-tl-vk-${KEY_ID}`,
+    'not-a-uuid',
+  ]) {
+    test(`malformed token "${token}" → 401, no IO calls`, async () => {
+      const res = await makeApp().request('/test', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      })
+      expect(res.status).toBe(401)
+      const body = (await res.json()) as { code: string }
+      expect(body.code).toBe('UNAUTHORIZED')
+      expect(mockDragonflyGet.mock.calls).toHaveLength(0)
+      expect(mockFindById.mock.calls).toHaveLength(0)
+    })
+  }
 
   test('valid format but findById returns null → 401', async () => {
     _dbRow = null

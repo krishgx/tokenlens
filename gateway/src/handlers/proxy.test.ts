@@ -143,7 +143,7 @@ describe('proxyHandler', () => {
     expect(body.choices[0]?.message.content).toBe('hi')
   })
 
-  test('provider fetch returns 500 — mapped to generic 502, ingestionQueue NOT called', async () => {
+  test('provider fetch returns 500: generic 502, one failure row with zero usage and no reservation', async () => {
     globalThis.fetch = makeFetchMock(false, 500) as unknown as typeof fetch
 
     const res = await makeApp().request('/v1/chat/completions', { method: 'POST' })
@@ -152,7 +152,9 @@ describe('proxyHandler', () => {
     const body = (await res.json()) as { code: string; error: string }
     expect(body.code).toBe('PROVIDER_ERROR')
     expect(body.error).toBe('Upstream provider request failed')
-    expect(mockIngestionAdd.mock.calls).toHaveLength(0)
+    expect(mockIngestionAdd.mock.calls).toHaveLength(1)
+    const job = mockIngestionAdd.mock.calls[0]?.[1] as Record<string, unknown>
+    expect(job).toMatchObject({ statusCode: 502, tokensIn: 0, tokensOut: 0, reservedCostUsd: 0 })
   })
 
   test('upstream 401 does NOT surface as 401 — client sees 502 without upstream status', async () => {

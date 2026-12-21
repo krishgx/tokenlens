@@ -1,6 +1,6 @@
 import type { MiddlewareHandler } from 'hono'
 import { z } from 'zod'
-import { ValidationError } from '@tokenlens/shared'
+import { AppError, ValidationError } from '@tokenlens/shared'
 import { env } from '../env.ts'
 
 // URL-overriding fields are rejected structurally rather than by scanning the
@@ -27,14 +27,66 @@ const bodySchema = z
   })
   .strict()
 
-interface TLConfig {
-  featureTag?: string
-  userIdTag?: string
-  envTag?: string
+// x-tokenlens-config must be a JSON object; null, arrays and primitives are
+// rejected, as are non-string tag values. Unknown keys are ignored.
+const configSchema = z.object({
+  featureTag: z.string().optional(),
+  userIdTag: z.string().optional(),
+  envTag: z.string().optional(),
+})
+
+type TLConfig = z.infer<typeof configSchema>
+
+/**
+ * Text chat completions are small: 2 MiB is roughly 500k tokens, beyond any
+ * supported model's context window. Larger bodies are rejected before they
+ * are buffered in memory or forwarded upstream.
+ */
+export const MAX_BODY_BYTES = 2 * 1024 * 1024
+
+export class PayloadTooLargeError extends AppError {
+  constructor() {
+    super(
+      `Request body exceeds the ${MAX_BODY_BYTES / (1024 * 1024)} MB limit`,
+      'PAYLOAD_TOO_LARGE',
+      413,
+    )
+  }
+}
+
+// Content-Length is checked first so honest oversized requests fail without
+// reading anything; the byte count while reading enforces the limit when the
+// header is absent (chunked) or understates the body.
+async function readBodyWithLimit(req: Request): Promise<string> {
+  const declared = Number(req.headers.get('content-length'))
+  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) throw new PayloadTooLargeError()
+  if (!req.body) return ''
+
+  const reader = req.body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    total += value.byteLength
+    if (total > MAX_BODY_BYTES) {
+      await reader.cancel().catch(() => {})
+      throw new PayloadTooLargeError()
+    }
+    chunks.push(value)
+  }
+
+  const bytes = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return new TextDecoder().decode(bytes)
 }
 
 export const requestValidator: MiddlewareHandler = async (c, next) => {
-  const rawBody = await c.req.text()
+  const rawBody = await readBodyWithLimit(c.req.raw)
 
   let parsed: unknown
   try {
@@ -69,11 +121,19 @@ export const requestValidator: MiddlewareHandler = async (c, next) => {
   let config: TLConfig = {}
   const configHeader = c.req.header('x-tokenlens-config')
   if (configHeader !== undefined) {
+    let rawConfig: unknown
     try {
-      config = JSON.parse(configHeader) as TLConfig
+      rawConfig = JSON.parse(configHeader)
     } catch {
       throw new ValidationError('Invalid x-tokenlens-config JSON')
     }
+    const configResult = configSchema.safeParse(rawConfig)
+    if (!configResult.success) {
+      throw new ValidationError(
+        'Invalid x-tokenlens-config: expected a JSON object with optional string featureTag, userIdTag and envTag',
+      )
+    }
+    config = configResult.data
   }
 
   c.set('featureTag', headerFeature ?? config.featureTag ?? '')

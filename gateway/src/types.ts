@@ -15,4 +15,6 @@ export interface GatewayVariables {
   envTag: string
   ctx: WorkspaceContext
   reservedCostUsd: number | undefined
+  /** Set once this request's log row has been enqueued (exactly one per request). */
+  ingestionEnqueued: boolean | undefined
 }

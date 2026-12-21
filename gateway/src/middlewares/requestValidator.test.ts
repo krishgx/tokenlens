@@ -31,7 +31,7 @@ mock.module('../env.ts', () => ({
   env: { PORT: 8787, GATEWAY_ENV: 'dev' as const, TRUST_PROXY_HEADERS: false },
 }))
 
-const { requestValidator } = await import('./requestValidator.ts')
+const { requestValidator, MAX_BODY_BYTES } = await import('./requestValidator.ts')
 
 type Res = Record<string, unknown>
 
@@ -182,6 +182,24 @@ describe('header extraction', () => {
     expect(json['code']).toBe('VALIDATION_ERROR')
   })
 
+  for (const value of ['null', '42', '"a string"', '["featureTag"]', 'true', '{"featureTag":7}']) {
+    test(`x-tokenlens-config ${value} → 400 ValidationError`, async () => {
+      const res = await post(validBody, { 'x-tokenlens-config': value })
+      expect(res.status).toBe(400)
+      const json = (await res.json()) as Res
+      expect(json['code']).toBe('VALIDATION_ERROR')
+    })
+  }
+
+  test('x-tokenlens-config ignores unknown keys', async () => {
+    const res = await post(validBody, {
+      'x-tokenlens-config': JSON.stringify({ featureTag: 'f1', extra: 1 }),
+    })
+    expect(res.status).toBe(200)
+    const json = (await res.json()) as Res
+    expect(json['featureTag']).toBe('f1')
+  })
+
   test('X-TL-User-Id takes precedence over x-tokenlens-config', async () => {
     const res = await post(validBody, {
       'X-TL-User-Id': 'direct-user',
@@ -206,5 +224,66 @@ describe('isStreaming', () => {
     const json = (await res.json()) as Res
 
     expect(json['isStreaming']).toBe(false)
+  })
+})
+
+describe('body size limit', () => {
+  function bodyOfSize(bytes: number): string {
+    const prefix = '{"model":"gpt-4o","messages":[{"role":"user","content":"'
+    const suffix = '"}]}'
+    return prefix + 'a'.repeat(bytes - prefix.length - suffix.length) + suffix
+  }
+
+  test('declared Content-Length over the limit → 413 PAYLOAD_TOO_LARGE', async () => {
+    const res = await app.request('/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Content-Length': String(MAX_BODY_BYTES + 1) },
+      body: '{}',
+    })
+    expect(res.status).toBe(413)
+    const json = (await res.json()) as Res
+    expect(json['code']).toBe('PAYLOAD_TOO_LARGE')
+  })
+
+  test('streamed body without Content-Length over the limit → 413 (bytes counted while reading)', async () => {
+    const big = new TextEncoder().encode(bodyOfSize(MAX_BODY_BYTES + 1024))
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let i = 0; i < big.length; i += 64 * 1024) controller.enqueue(big.slice(i, i + 64 * 1024))
+        controller.close()
+      },
+    })
+    const res = await app.fetch(
+      new Request('http://localhost/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: stream,
+      }),
+    )
+    expect(res.status).toBe(413)
+    const json = (await res.json()) as Res
+    expect(json['code']).toBe('PAYLOAD_TOO_LARGE')
+  })
+
+  test('understated Content-Length does not bypass the byte count', async () => {
+    const res = await app.fetch(
+      new Request('http://localhost/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Content-Length': '10' },
+        body: bodyOfSize(MAX_BODY_BYTES + 1),
+      }),
+    )
+    // Runtimes either reject the mismatched header or deliver the full body;
+    // in neither case may an oversized body be accepted.
+    expect(res.status).not.toBe(200)
+  })
+
+  test('body exactly at the limit is accepted', async () => {
+    const res = await app.request('/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: bodyOfSize(MAX_BODY_BYTES),
+    })
+    expect(res.status).toBe(200)
   })
 })

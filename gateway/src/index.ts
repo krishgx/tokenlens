@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
-import { AppError } from '@tokenlens/shared';
 import { env } from './env.ts';
+import { errorHandler } from './errorHandler.ts';
 import { requestIdMiddleware } from './middlewares/requestId.ts';
 import { rateLimiter } from './middlewares/rateLimiter.ts';
 import { requestValidator } from './middlewares/requestValidator.ts';
@@ -13,14 +13,7 @@ import type { GatewayVariables } from './types.ts';
 
 const app = new Hono<{ Variables: GatewayVariables }>();
 
-app.onError((err, c) => {
-  const requestId = c.get('requestId') ?? 'unknown';
-  if (err instanceof AppError) {
-    return c.json({ error: err.message, code: err.code, requestId }, err.status as 400 | 401 | 429 | 502);
-  }
-  console.error(err);
-  return c.json({ error: 'Internal server error', code: 'INTERNAL_ERROR', requestId }, 500);
-});
+app.onError(errorHandler);
 
 // Middleware — order is fixed per CLAUDE.md, do not reorder
 app.use('*', requestIdMiddleware);
