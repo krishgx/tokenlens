@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import { longDay, moneyAxis, money, niceScale, shortDay } from './format.ts'
+import { XAxis, axisLabelIndexes } from './primitives.tsx'
 
 export type StackSeries = { key: string; label: string; color: string }
 export type StackDay = { day: string; parts: number[] }
@@ -52,7 +53,7 @@ export function StackedDaily({
     if (i <= lastFull && (peak < 0 || t > (totals[peak] ?? 0))) peak = i
   })
 
-  const labelIdx = n > 1 ? [0, Math.round((n - 1) / 4), Math.round((n - 1) / 2), Math.round(((n - 1) * 3) / 4), n - 1] : [0]
+  const labelIdx = axisLabelIndexes(n)
   const tipLeft = hov != null ? ((hov + 0.5) / n) * 100 : 0
 
   return (
@@ -130,7 +131,7 @@ export function StackedDaily({
                   color: 'var(--t1)',
                 }}
               >
-                {moneyAxis(totals[peak] ?? 0)}
+                {money(totals[peak] ?? 0)}
               </span>
             )}
             {partialLast && n > 1 && hov == null && (totals[n - 1] ?? 0) > 0 && (
@@ -182,11 +183,12 @@ export function StackedDaily({
               </div>
             )}
           </div>
-          <div className="lg-xaxis lg-num" style={{ padding: '0 4px' }}>
-            {labelIdx.map((i, k) => (
-              <span key={`${i}-${k}`}>{partialLast && i === n - 1 ? 'Today' : shortDay(days[i]?.day ?? '')}</span>
-            ))}
-          </div>
+          <XAxis
+            labels={labelIdx.map((i) => ({
+              at: (i + 0.5) / n,
+              text: partialLast && i === n - 1 ? 'Today' : shortDay(days[i]?.day ?? ''),
+            }))}
+          />
         </div>
       </div>
     </figure>

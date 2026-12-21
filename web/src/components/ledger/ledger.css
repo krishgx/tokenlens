@@ -420,11 +420,20 @@
   transform: translateY(-50%);
 }
 .lg-xaxis {
-  display: flex;
-  justify-content: space-between;
+  position: relative;
+  height: 15px;
   font-size: 11.5px;
+  line-height: 15px;
   color: var(--t3);
   margin-top: 10px;
+}
+/* Each label is a fixed-width box centred on its mark (--at), kept inside the plot. */
+.lg-xaxis > span {
+  position: absolute;
+  top: 0;
+  width: 64px;
+  left: clamp(0px, calc(var(--at) - 32px), calc(100% - 64px));
+  white-space: nowrap;
 }
 .lg-canvas {
   position: relative;
@@ -445,6 +454,12 @@
   color: var(--t2);
   white-space: nowrap;
   pointer-events: none;
+}
+/* A label that sits over chart lines: opaque backing so nothing strikes through the text. */
+.lg-ann-solid {
+  background: var(--bg);
+  padding: 1px 0 1px 6px;
+  border-radius: 3px;
 }
 .lg-pin {
   position: absolute;

@@ -1,17 +1,9 @@
 import { z } from 'zod'
 import { protectedWorkspaceProcedure, router } from '../trpc.ts'
 import * as clickhouseQueries from '@tokenlens/shared/clickhouse/queries'
+import { requestLogFilters as logFilters } from '../../../lib/requestLogFilters.ts'
 
 const daysInput = z.object({ days: z.number().int().min(1).max(90).default(7) })
-
-const logFilters = z.object({
-  days: z.number().int().min(1).max(90).default(7),
-  model: z.string().optional(),
-  provider: z.enum(['openai', 'anthropic', 'gemini']).optional(),
-  userId: z.string().optional(),
-  env: z.string().max(64).optional(),
-  status: z.enum(['ok', 'failed', 'blocked']).optional(),
-})
 
 export const costRouter = router({
   getDailySpend: protectedWorkspaceProcedure

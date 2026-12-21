@@ -1,16 +1,19 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import { useRouter } from 'next/navigation'
 import { useQueryState, parseAsStringLiteral } from 'nuqs'
 import { IconCheck, IconCopy, IconPlus } from '@tabler/icons-react'
 import { trpc } from '../../../../trpc/client.ts'
 import { Drawer, Modal } from '../../../../components/ui/Overlay.tsx'
 import { Segmented } from '../../../../components/ui/Segmented.tsx'
 import { Empty, Section, SectionError, Skel } from '../../../../components/ledger/primitives.tsx'
-import { int, utcIso } from '../../../../components/ledger/format.ts'
+import { int, utcDate, utcIso } from '../../../../components/ledger/format.ts'
+import { gatewayBaseUrl } from '../../../../lib/gatewayUrl.ts'
+import { trpcErrorMessage } from '../../../../lib/trpcErrorMessage.ts'
 import { LedgerFormRow, LedgerNotice, LedgerRow, RowNote } from './LedgerRow.tsx'
 
-const GATEWAY_URL = 'https://gateway.tokenlens.ai/v1'
+const GATEWAY_URL = gatewayBaseUrl()
 const TAB_IDS = ['general', 'team', 'gateway'] as const
 type Tab = (typeof TAB_IDS)[number]
 
@@ -21,7 +24,13 @@ const TAB_OPTIONS: ReadonlyArray<{ label: string; value: Tab }> = [
 ]
 
 const MEMBER_COLS = 'minmax(0, 1.3fr) minmax(0, 1.5fr) 128px 120px 84px'
-const INVITE_COLS = 'minmax(0, 2fr) 128px 120px 84px'
+const INVITE_COLS = 'minmax(0, 2fr) 128px 120px 196px'
+
+// Pragmatic client check so a typo gets an inline message instead of the
+// browser tooltip; the server still validates with Zod.
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
+type InviteResult = { email: string; role: 'member' | 'viewer'; inviteUrl: string; emailSent: boolean }
 
 // Destructive confirm buttons inside the remove and revoke dialogs.
 const DANGER_BTN: React.CSSProperties = { background: 'var(--err)', borderColor: 'var(--err)', color: 'var(--bg)' }
@@ -51,7 +60,7 @@ function SavedNote({ show }: { show: boolean }) {
 }
 
 function joined(date: Date | string): string {
-  return new Date(date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+  return utcDate(date)
 }
 
 function RowSkeletons({ n, height = 52 }: { n: number; height?: number }) {
@@ -66,10 +75,54 @@ function RowSkeletons({ n, height = 52 }: { n: number; height?: number }) {
   )
 }
 
+/** Copies an invite link and confirms it in place for two seconds. */
+function CopyLinkButton({
+  url,
+  style,
+  title,
+}: {
+  url: string
+  style?: React.CSSProperties | undefined
+  title?: string | undefined
+}) {
+  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
+
+  useEffect(() => {
+    if (state === 'idle') return
+    const t = setTimeout(() => setState('idle'), 2000)
+    return () => clearTimeout(t)
+  }, [state])
+
+  return (
+    <button
+      type="button"
+      className="lg-btn"
+      style={style}
+      title={title}
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(url)
+          setState('copied')
+        } catch {
+          setState('failed')
+        }
+      }}
+    >
+      {state === 'copied' ? (
+        <IconCheck size={14} stroke={2} color="var(--accent)" aria-hidden />
+      ) : (
+        <IconCopy size={14} stroke={1.8} aria-hidden />
+      )}
+      <span aria-live="polite">{state === 'copied' ? 'Copied' : state === 'failed' ? 'Copy failed' : 'Copy link'}</span>
+    </button>
+  )
+}
+
 export default function SettingsPage() {
   const [tab, setTab] = useQueryState('tab', parseAsStringLiteral(TAB_IDS).withDefault('general'))
 
   const utils = trpc.useUtils()
+  const router = useRouter()
   const settingsQuery = trpc.workspace.getSettings.useQuery()
   const membersQuery = trpc.workspace.listMembers.useQuery()
   const invitesQuery = trpc.invite.listPendingInvites.useQuery()
@@ -85,7 +138,8 @@ export default function SettingsPage() {
   const [inviteOpen, setInviteOpen] = useState(false)
   const [inviteEmail, setInviteEmail] = useState('')
   const [inviteRole, setInviteRole] = useState<'member' | 'viewer'>('member')
-  const [inviteNotice, setInviteNotice] = useState<string | null>(null)
+  const [inviteEmailError, setInviteEmailError] = useState<string | null>(null)
+  const [inviteResult, setInviteResult] = useState<InviteResult | null>(null)
   const [removeTarget, setRemoveTarget] = useState<string | null>(null)
   const [revokeTarget, setRevokeTarget] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
@@ -97,15 +151,19 @@ export default function SettingsPage() {
   }, [settings])
 
   const updateName = trpc.workspace.updateName.useMutation({
-    onSuccess: () => void utils.workspace.getSettings.invalidate(),
-    onError: (e) => setNameError(e.message),
+    onSuccess: () => {
+      void utils.workspace.getSettings.invalidate()
+      // The sidebar reads the workspace name in the server layout; re-render it.
+      router.refresh()
+    },
+    onError: (e) => setNameError(trpcErrorMessage(e, 'Name not saved. Try again.')),
   })
   const updateCap = trpc.workspace.updateBudgetCap.useMutation({
     onSuccess: () => {
       void utils.workspace.getSettings.invalidate()
       void utils.budget.getWorkspaceBudgetStatus.invalidate()
     },
-    onError: (e) => setCapError(e.message),
+    onError: (e) => setCapError(trpcErrorMessage(e, 'Cap not saved. Try again.')),
   })
   const updateRole = trpc.workspace.updateMemberRole.useMutation({
     onSuccess: () => void utils.workspace.listMembers.invalidate(),
@@ -118,25 +176,40 @@ export default function SettingsPage() {
     },
   })
   const sendInvite = trpc.invite.sendInvite.useMutation({
-    onSuccess: (data) => {
-      closeInvite()
-      setInviteNotice(`Invite sent to ${data.email}.`)
+    onSuccess: (data, vars) => {
+      setInviteResult({ email: data.email, role: vars.role ?? 'member', inviteUrl: data.inviteUrl, emailSent: data.emailSent })
       void utils.invite.listPendingInvites.invalidate()
-      setTimeout(() => setInviteNotice(null), 5000)
     },
   })
   const revokeInvite = trpc.invite.revokeInvite.useMutation({
-    onSuccess: () => {
+    onSuccess: (_data, vars) => {
       setRevokeTarget(null)
+      utils.invite.listPendingInvites.setData(undefined, (prev) => prev?.filter((i) => i.id !== vars.id))
       void utils.invite.listPendingInvites.invalidate()
     },
   })
 
-  function closeInvite() {
-    setInviteOpen(false)
+  function resetInviteForm() {
     setInviteEmail('')
     setInviteRole('member')
+    setInviteEmailError(null)
+    setInviteResult(null)
     sendInvite.reset()
+  }
+
+  function closeInvite() {
+    setInviteOpen(false)
+    resetInviteForm()
+  }
+
+  function submitInvite() {
+    const email = inviteEmail.trim()
+    if (!EMAIL_RE.test(email)) {
+      setInviteEmailError('Enter a valid email address, like name@company.com.')
+      return
+    }
+    setInviteEmailError(null)
+    sendInvite.mutate({ email, role: inviteRole })
   }
 
   function saveCap() {
@@ -280,12 +353,6 @@ export default function SettingsPage() {
 
       {tab === 'team' && (
         <>
-          {inviteNotice && (
-            <LedgerNotice tone="ok" onDismiss={() => setInviteNotice(null)}>
-              {inviteNotice}
-            </LedgerNotice>
-          )}
-
           <Section title="Members" count={membersQuery.isSuccess ? members.length : undefined}>
             {membersQuery.isError ? (
               <SectionError
@@ -378,7 +445,7 @@ export default function SettingsPage() {
             )}
             {updateRole.isError && (
               <div style={{ paddingTop: 10 }}>
-                <RowNote tone="err">Role not changed. {updateRole.error.message}</RowNote>
+                <RowNote tone="err">Role not changed. {trpcErrorMessage(updateRole.error, 'Try again.')}</RowNote>
               </div>
             )}
           </Section>
@@ -393,7 +460,7 @@ export default function SettingsPage() {
               />
             ) : (
               <div className="lg-scroll">
-                <div style={{ minWidth: 520 }}>
+                <div style={{ minWidth: 620 }}>
                   <div
                     className="lg-th"
                     style={{ display: 'grid', gridTemplateColumns: INVITE_COLS, gap: 16, height: 36, alignItems: 'center' }}
@@ -429,7 +496,8 @@ export default function SettingsPage() {
                         {inv.role}
                       </span>
                       <span className="lg-num lg-muted">{inv.expires_at ? expiresIn(inv.expires_at) : 'No expiry'}</span>
-                      <span className="lg-r">
+                      <span className="lg-r" style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}>
+                        <CopyLinkButton url={inv.inviteUrl} style={ROW_BTN} title={`Copy invite link for ${inv.email}`} />
                         <button type="button" className="lg-btn" style={ROW_BTN} onClick={() => setRevokeTarget(inv.id)}>
                           Revoke
                         </button>
@@ -512,14 +580,59 @@ export default function SettingsPage() {
       )}
 
       <Drawer open={inviteOpen} title="Invite to workspace" onClose={closeInvite}>
+        {inviteResult ? (
+          <div className="tl-overlay-body">
+            <LedgerNotice tone="ok">
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                <IconCheck size={14} stroke={2.2} color="var(--accent)" aria-hidden />
+                <span>
+                  {inviteResult.emailSent ? 'Invite emailed to ' : 'Invite created for '}
+                  <strong style={{ fontWeight: 600 }}>{inviteResult.email}</strong>.
+                </span>
+              </span>
+            </LedgerNotice>
+            <div className="tl-field">
+              <label className="tl-label" htmlFor="inv-link">
+                Invite link
+              </label>
+              <div className="tl-inline" style={{ alignItems: 'center' }}>
+                <input
+                  id="inv-link"
+                  readOnly
+                  className="tl-input lg-id"
+                  style={{ height: 36, flex: 1, minWidth: 0 }}
+                  value={inviteResult.inviteUrl}
+                  onFocus={(e) => e.currentTarget.select()}
+                  aria-describedby="inv-link-hint"
+                />
+                <CopyLinkButton url={inviteResult.inviteUrl} />
+              </div>
+              <span id="inv-link-hint" className="tl-hint">
+                {inviteResult.emailSent
+                  ? 'They can also join with this link. '
+                  : 'Email delivery is not set up, share this link instead. '}
+                It adds them as {inviteResult.role === 'viewer' ? 'a viewer' : 'a member'} and expires in 48 hours.
+              </span>
+            </div>
+            <div className="tl-overlay-foot">
+              <button type="button" className="lg-btn" onClick={resetInviteForm}>
+                Invite another
+              </button>
+              <button type="button" className="lg-btn" data-variant="primary" onClick={closeInvite}>
+                Done
+              </button>
+            </div>
+          </div>
+        ) : (
         <form
           className="tl-overlay-body"
+          noValidate
           onSubmit={(e) => {
             e.preventDefault()
-            sendInvite.mutate({ email: inviteEmail, role: inviteRole })
+            submitInvite()
           }}
         >
-          {sendInvite.error && <LedgerNotice tone="err">{sendInvite.error.message}</LedgerNotice>}
+          {sendInvite.error && <LedgerNotice tone="err">{trpcErrorMessage(sendInvite.error, 'Invite not sent. Try again.')}</LedgerNotice>}
           <div className="tl-field">
             <label className="tl-label" htmlFor="inv-email">
               Email
@@ -528,12 +641,23 @@ export default function SettingsPage() {
               id="inv-email"
               type="email"
               required
+              autoComplete="off"
               className="tl-input"
               style={{ height: 36 }}
               placeholder="colleague@company.com"
               value={inviteEmail}
-              onChange={(e) => setInviteEmail(e.target.value)}
+              aria-invalid={inviteEmailError ? true : undefined}
+              aria-describedby={inviteEmailError ? 'inv-email-error' : undefined}
+              onChange={(e) => {
+                setInviteEmail(e.target.value)
+                setInviteEmailError(null)
+              }}
             />
+            {inviteEmailError && (
+              <span id="inv-email-error">
+                <RowNote tone="err">{inviteEmailError}</RowNote>
+              </span>
+            )}
           </div>
           <div className="tl-field">
             <label className="tl-label" htmlFor="inv-role">
@@ -564,6 +688,7 @@ export default function SettingsPage() {
             </button>
           </div>
         </form>
+        )}
       </Drawer>
 
       <Modal
@@ -574,7 +699,7 @@ export default function SettingsPage() {
         <p>They lose access to this workspace immediately.</p>
         {removeMember.isError && (
           <p style={{ color: 'var(--err)', marginTop: -8 }} role="alert">
-            {removeMember.error.message}
+            {trpcErrorMessage(removeMember.error, 'Member not removed. Try again.')}
           </p>
         )}
         <div className="tl-overlay-foot">
@@ -601,7 +726,7 @@ export default function SettingsPage() {
         <p>The invite link stops working immediately.</p>
         {revokeInvite.isError && (
           <p style={{ color: 'var(--err)', marginTop: -8 }} role="alert">
-            {revokeInvite.error.message}
+            {trpcErrorMessage(revokeInvite.error, 'Invite not revoked. Try again.')}
           </p>
         )}
         <div className="tl-overlay-foot">

@@ -15,7 +15,10 @@ import {
   StatStripSkeleton,
   type StatItem,
 } from '../../../../components/ledger/primitives.tsx'
-import { int, money, monthInfo, pct } from '../../../../components/ledger/format.ts'
+import { int, money, monthInfo, pct, utcDate } from '../../../../components/ledger/format.ts'
+import { gatewayBaseUrl } from '../../../../lib/gatewayUrl.ts'
+import { trpcErrorMessage } from '../../../../lib/trpcErrorMessage.ts'
+import { maskVirtualKeyToken, toVirtualKeyToken } from '../../../../lib/virtualKeyToken.ts'
 import {
   CapDrawer,
   CapStatus,
@@ -38,7 +41,22 @@ const KEY_COLS = 'minmax(0, 1.3fr) 0.8fr 0.8fr minmax(200px, 1.7fr) 1.1fr 76px'
 
 function createdOn(d: Date | string | null): string {
   if (!d) return 'Unknown'
-  return new Date(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
+  return utcDate(d)
+}
+
+// A model each provider serves, so the example request works as pasted.
+const EXAMPLE_MODEL: Record<Provider, string> = {
+  openai: 'gpt-4o-mini',
+  anthropic: 'claude-3-5-haiku-20241022',
+  gemini: 'gemini-2.0-flash',
+}
+
+function curlExample(token: string, provider: Provider): string {
+  const body = JSON.stringify({ model: EXAMPLE_MODEL[provider], messages: [{ role: 'user', content: 'Hello' }] })
+  return `curl ${gatewayBaseUrl()}/chat/completions \\
+  -H "Authorization: Bearer ${token}" \\
+  -H "Content-Type: application/json" \\
+  -d '${body}'`
 }
 
 export default function KeysPage() {
@@ -206,8 +224,8 @@ export default function KeysPage() {
                           <span className="lg-id lg-ellip" style={{ fontWeight: 500 }}>
                             {k.name}
                           </span>
-                          <span className="lg-id lg-muted" style={{ fontSize: 12 }} aria-label="Key id, shortened">
-                            {k.id.slice(0, 8)}…{k.id.slice(-4)}
+                          <span className="lg-id lg-muted" style={{ fontSize: 12 }} aria-label="Key, shortened">
+                            {maskVirtualKeyToken(k.id)}
                           </span>
                         </span>
                         <span className="lg-2">{providerName(k.provider)}</span>
@@ -278,7 +296,7 @@ export default function KeysPage() {
                           confirmLabel="Delete key"
                           pendingLabel="Deleting…"
                           pending={deleteMutation.isPending}
-                          error={deleteMutation.error?.message}
+                          error={deleteMutation.error ? trpcErrorMessage(deleteMutation.error, 'Key not deleted. Try again.') : null}
                           onCancel={() => setConfirmId(null)}
                           onConfirm={() => deleteMutation.mutate({ id: k.id })}
                         />
@@ -316,7 +334,7 @@ export default function KeysPage() {
           spend={statusById.get(capKey.id)?.spend}
           explain="Requests that would cross this get HTTP 429 before they reach the provider."
           pending={capMutation.isPending}
-          error={capMutation.error?.message}
+          error={capMutation.error ? trpcErrorMessage(capMutation.error, 'Cap not saved. Try again.') : null}
           onSave={(cap) => capMutation.mutate({ id: capKey.id, budgetCap: cap })}
           onClose={() => {
             setCapKeyId(null)
@@ -335,13 +353,13 @@ function CreateKeyDrawer({ onClose, onCreated }: { onClose: () => void; onCreate
   const [provider, setProvider] = useState<Provider>('openai')
   const [realApiKey, setRealApiKey] = useState('')
   const [budgetCap, setBudgetCap] = useState('')
-  const [created, setCreated] = useState<{ id: string; name: string } | null>(null)
+  const [created, setCreated] = useState<{ token: string; name: string; provider: Provider } | null>(null)
   const [copied, setCopied] = useState(false)
 
   const createMutation = trpc.virtualKey.create.useMutation({
     onSuccess: (key) => {
       // The full key is held in component state only, and dropped when the drawer closes.
-      setCreated({ id: key.id, name: key.name })
+      setCreated({ token: toVirtualKeyToken(key.id), name: key.name, provider })
       setRealApiKey('')
       onCreated()
     },
@@ -349,7 +367,7 @@ function CreateKeyDrawer({ onClose, onCreated }: { onClose: () => void; onCreate
 
   async function copy() {
     if (!created) return
-    await navigator.clipboard.writeText(created.id)
+    await navigator.clipboard.writeText(created.token)
     setCopied(true)
     setTimeout(() => setCopied(false), 2000)
   }
@@ -363,7 +381,7 @@ function CreateKeyDrawer({ onClose, onCreated }: { onClose: () => void; onCreate
             shown. Store it in your secrets manager, then send it to the gateway as a bearer token.
           </p>
           <pre className="lg-code" style={{ color: 'var(--t1)', wordBreak: 'break-all' }} aria-label="Your new virtual key">
-            {created.id}
+            {created.token}
           </pre>
           <div>
             <button type="button" className="lg-btn" onClick={() => void copy()}>
@@ -377,8 +395,9 @@ function CreateKeyDrawer({ onClose, onCreated }: { onClose: () => void; onCreate
         </div>
         <div className="lg-drawer-sec" style={{ borderBottom: 0 }}>
           <span style={{ fontSize: 13, fontWeight: 500 }}>Use it</span>
-          <pre className="lg-code">{`curl $TOKENLENS_GATEWAY/v1/chat/completions \\
-  -H "Authorization: Bearer <your key>"`}</pre>
+          <pre className="lg-code" style={{ overflowWrap: 'anywhere' }}>
+            {curlExample(created.token, created.provider)}
+          </pre>
         </div>
         <DrawerFoot>
           <button type="button" className="lg-btn" data-variant="primary" onClick={onClose}>
@@ -404,7 +423,7 @@ function CreateKeyDrawer({ onClose, onCreated }: { onClose: () => void; onCreate
         }}
       >
         <div className="lg-drawer-sec" style={{ gap: 18, borderBottom: 0 }}>
-          {createMutation.error && <Notice>{createMutation.error.message}</Notice>}
+          {createMutation.error && <Notice>{trpcErrorMessage(createMutation.error, 'Key not created. Try again.')}</Notice>}
           <Field id="vk-name" label="Name" hint="Shown in logs and alerts. Use the service or environment name.">
             <input
               id="vk-name"

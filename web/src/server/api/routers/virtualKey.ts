@@ -2,7 +2,11 @@ import { z } from 'zod'
 import { TRPCError } from '@trpc/server'
 import { protectedWorkspaceProcedure, protectedAdminProcedure, router } from '../trpc.ts'
 import { encrypt } from '@tokenlens/shared/keyVault'
-import { findByWorkspace, create, softDelete, updateBudget } from '@tokenlens/shared/virtualKeyRepo'
+import { findByWorkspace, create } from '@tokenlens/shared/virtualKeyRepo'
+import {
+  deleteVirtualKey,
+  updateVirtualKeyBudget,
+} from '@tokenlens/shared/services/virtualKeyService'
 
 export const virtualKeyRouter = router({
   create: protectedAdminProcedure
@@ -41,7 +45,10 @@ export const virtualKeyRouter = router({
   delete: protectedAdminProcedure
     .input(z.object({ id: z.string().uuid() }))
     .mutation(async ({ ctx, input }) => {
-      await softDelete(input.id, ctx.workspaceId)
+      const deleted = await deleteVirtualKey(input.id, ctx.workspaceId)
+      if (!deleted) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Key not found or not yours.' })
+      }
       return { success: true as const }
     }),
 
@@ -54,7 +61,7 @@ export const virtualKeyRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      const result = await updateBudget(input.id, ctx.workspaceId, input.budgetCap)
+      const result = await updateVirtualKeyBudget(input.id, ctx.workspaceId, input.budgetCap)
       if (!result) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Key not found or not yours.' })
       }

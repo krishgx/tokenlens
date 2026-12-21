@@ -22,6 +22,7 @@ import { BurnChart, type Projection } from '../../../../components/ledger/BurnCh
 import { providerName } from '../../../../features/cost-dashboard/overview/OverviewPage.tsx'
 import { Empty, Meter, SampleBadge, Section, SectionError, Skel } from '../../../../components/ledger/primitives.tsx'
 import { money, monthInfo, pct, type MonthInfo } from '../../../../components/ledger/format.ts'
+import { trpcErrorMessage } from '../../../../lib/trpcErrorMessage.ts'
 import {
   CapDrawer,
   CapStatus,
@@ -126,7 +127,8 @@ function BudgetsTab({
   const wsQ = trpc.budget.getWorkspaceBudgetStatus.useQuery()
   const keysQ = trpc.budget.getKeyBudgetStatus.useQuery()
   const mtdQ = trpc.cost.getDailySpend.useQuery({ days: month.dayOfMonth })
-  const [capKeyId, setCapKeyId] = useState<string | null>(null)
+  // In the URL so other pages can link straight to one key's cap (?key=<id>).
+  const [capKeyId, setCapKeyId] = useQueryState('key')
 
   const wsCapMutation = trpc.workspace.updateBudgetCap.useMutation({
     onSuccess: () => {
@@ -287,7 +289,7 @@ function BudgetsTab({
           spend={ws?.spend}
           explain="Applies to all keys together. Once reached, every request gets HTTP 429 until the month resets."
           pending={wsCapMutation.isPending}
-          error={wsCapMutation.error?.message}
+          error={wsCapMutation.error ? trpcErrorMessage(wsCapMutation.error, 'Cap not saved. Try again.') : null}
           onSave={(v) => wsCapMutation.mutate({ budgetCap: v })}
           onClose={() => {
             setEditingWsCap(false)
@@ -304,10 +306,10 @@ function BudgetsTab({
           spend={capKey.spend}
           explain="Requests on this key that would cross this get HTTP 429 before they reach the provider."
           pending={keyCapMutation.isPending}
-          error={keyCapMutation.error?.message}
+          error={keyCapMutation.error ? trpcErrorMessage(keyCapMutation.error, 'Cap not saved. Try again.') : null}
           onSave={(v) => keyCapMutation.mutate({ id: capKey.keyId, budgetCap: v })}
           onClose={() => {
-            setCapKeyId(null)
+            void setCapKeyId(null)
             keyCapMutation.reset()
           }}
         />
@@ -535,7 +537,7 @@ function AlertsTab({
           <>
             {toggle.error && (
               <div style={{ marginTop: 12 }}>
-                <Notice>{toggle.error.message}</Notice>
+                <Notice>{trpcErrorMessage(toggle.error, 'Alert not updated. Try again.')}</Notice>
               </div>
             )}
             <div className="lg-scroll">
@@ -616,7 +618,7 @@ function AlertsTab({
                           confirmLabel="Delete alert"
                           pendingLabel="Deleting…"
                           pending={remove.isPending}
-                          error={remove.error?.message}
+                          error={remove.error ? trpcErrorMessage(remove.error, 'Alert not deleted. Try again.') : null}
                           onCancel={() => setConfirmId(null)}
                           onConfirm={() => remove.mutate({ id: r.id })}
                         />
@@ -681,7 +683,8 @@ function AlertDrawer({ rule, onClose }: { rule: AlertRule | null; onClose: () =>
   const create = trpc.alertConfig.createAlertConfig.useMutation({ onSuccess: done })
   const update = trpc.alertConfig.updateAlertConfig.useMutation({ onSuccess: done })
   const pending = create.isPending || update.isPending
-  const error = create.error?.message ?? update.error?.message
+  const failed = create.error ?? update.error
+  const error = failed ? trpcErrorMessage(failed, 'Alert not saved. Try again.') : null
 
   // Keep values saved outside the preset lists selectable when editing.
   const thresholds = THRESHOLD_OPTIONS.includes(threshold) ? THRESHOLD_OPTIONS : [...THRESHOLD_OPTIONS, threshold].sort((a, b) => a - b)

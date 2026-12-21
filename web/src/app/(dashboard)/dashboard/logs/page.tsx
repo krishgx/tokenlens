@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import { useQueryState, parseAsInteger } from 'nuqs'
 import {
@@ -24,9 +24,13 @@ import {
   Skel,
   StatStrip,
   StatStripSkeleton,
+  XAxis,
+  axisLabelIndexes,
 } from '../../../../components/ledger/primitives.tsx'
 import { compact, int, money, moneyAuto, ms, niceMax, pct, utcTime } from '../../../../components/ledger/format.ts'
 import { providerName } from '../../../../features/cost-dashboard/overview/OverviewPage.tsx'
+import { downloadRequestLogsCsv } from '../../../../lib/downloadRequestLogs.ts'
+import { RowNote } from '../settings/LedgerRow.tsx'
 
 const LIMIT = 50
 const PROVIDERS = ['openai', 'anthropic', 'gemini'] as const
@@ -121,19 +125,26 @@ export default function LogsPage() {
     void setPage(1)
   }
 
-  const exportCsv = useCallback(() => {
-    const head = ['time_utc', 'request_id', 'provider', 'model', 'status', 'tokens_in', 'tokens_out', 'latency_ms', 'cost_usd', 'env', 'feature', 'customer']
-    const esc = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`
-    const body = rows.map((r) =>
-      [r.createdAt, r.requestId, r.provider, r.model, r.statusCode, r.tokensIn, r.tokensOut, r.latencyMs, r.costUsd, r.envTag, r.featureTag, r.userIdTag].map(esc).join(','),
-    )
-    const blob = new Blob([[head.join(','), ...body].join('\n')], { type: 'text/csv' })
-    const a = document.createElement('a')
-    a.href = URL.createObjectURL(blob)
-    a.download = `tokenlens-requests-page${page}.csv`
-    a.click()
-    URL.revokeObjectURL(a.href)
-  }, [rows, page])
+  // Export: every request matching the current filters (all pages), via the
+  // server-side streaming CSV route.
+  const [exporting, setExporting] = useState(false)
+  const [exportNote, setExportNote] = useState<{ tone: 'err' | 'muted'; text: string } | null>(null)
+  useEffect(() => setExportNote(null), [days, model, provider, userId, env, status])
+  const exportCsv = async () => {
+    setExporting(true)
+    setExportNote(null)
+    try {
+      const r = await downloadRequestLogsCsv(filters)
+      if (r.truncated) {
+        setExportNote({ tone: 'muted', text: `Exported the newest ${int(r.rows)} of ${int(r.matching)} requests.` })
+      }
+    } catch (err) {
+      setExportNote({ tone: 'err', text: err instanceof Error ? err.message : 'The export failed. Try again in a moment.' })
+    } finally {
+      setExporting(false)
+    }
+  }
+  const exportScope = `All ${int(total)} matching ${total === 1 ? 'request' : 'requests'}`
 
   const s = statsQ.data
   const rangeLabel = RANGE_OPTIONS.find((o) => o.value === days)?.label ?? `Last ${days} days`
@@ -150,9 +161,22 @@ export default function LogsPage() {
             <span className="lg-live-dot" />
             {live ? 'Live' : 'Paused'}
           </button>
-          <button type="button" className="lg-btn" onClick={exportCsv} disabled={rows.length === 0}>
+          {total > 0 && (
+            exportNote
+              ? <RowNote tone={exportNote.tone}>{exportNote.text}</RowNote>
+              : <span id="logs-export-scope" className="lg-num" style={{ fontSize: 12.5, color: 'var(--t3)' }}>{exportScope}</span>
+          )}
+          <button
+            type="button"
+            className="lg-btn"
+            onClick={() => void exportCsv()}
+            disabled={total === 0 || exporting}
+            aria-busy={exporting}
+            aria-describedby={total > 0 && !exportNote ? 'logs-export-scope' : undefined}
+            title={total > 0 ? `Download ${exportScope.toLowerCase()} as CSV` : 'No requests to export'}
+          >
             <IconDownload size={14} stroke={1.8} aria-hidden />
-            Export CSV
+            {exporting ? 'Preparing…' : 'Export CSV'}
           </button>
         </div>
       </header>
@@ -308,10 +332,13 @@ export default function LogsPage() {
         )}
         <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 12, paddingTop: 16 }}>
           <span className="lg-muted" style={{ fontSize: 12.5 }}>Times in UTC. Provider keys never appear in logs.</span>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <button type="button" className="lg-btn" disabled={page <= 1} onClick={() => void setPage(page - 1)}>Newer</button>
-            <button type="button" className="lg-btn" disabled={offset + LIMIT >= total} onClick={() => void setPage(page + 1)}>Older</button>
-          </div>
+          {/* Paging only means something when there are rows; past the last page, keep a way back. */}
+          {(rows.length > 0 || page > 1) && (
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button type="button" className="lg-btn" disabled={page <= 1} onClick={() => void setPage(page - 1)}>Newer</button>
+              <button type="button" className="lg-btn" disabled={offset + LIMIT >= total} onClick={() => void setPage(page + 1)}>Older</button>
+            </div>
+          )}
         </div>
       </Section>
 
@@ -392,7 +419,7 @@ function VolumeChart({
       ? d.toISOString().slice(11, 16)
       : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })
   }
-  const labels = [0, Math.round((count - 1) / 4), Math.round((count - 1) / 2), Math.round(((count - 1) * 3) / 4), count - 1]
+  const labels = axisLabelIndexes(count)
   const per = step >= 86_400_000 ? 'day' : step >= 3_600_000 ? `${step / 3_600_000} hours` : `${step / 60_000} minutes`
   const totalBad = bars.reduce((a, b) => a + b.bad, 0)
   return (
@@ -426,11 +453,7 @@ function VolumeChart({
               )
             })}
           </div>
-          <div className="lg-xaxis lg-num">
-            {labels.map((i, k) => (
-              <span key={`${i}-${k}`}>{bars[i] ? fmt(bars[i].t) : ''}</span>
-            ))}
-          </div>
+          <XAxis labels={labels.flatMap((i) => (bars[i] ? [{ at: (i + 0.5) / count, text: fmt(bars[i].t) }] : []))} />
         </div>
       </div>
     </figure>

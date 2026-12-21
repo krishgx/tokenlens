@@ -19,13 +19,35 @@ export function moneyAuto(n: number): string {
   return money(n, 2)
 }
 
-/** Compact money for axes: $900, $1.5K, $20K. */
+/** Fewest decimals (min 2, max 6) that show `n` without rounding it away. */
+function centsDigits(n: number): number {
+  for (let d = 2; d < 6; d++) {
+    if (Math.abs(Number(n.toFixed(d)) - n) < 1e-9) return d
+  }
+  return 6
+}
+
+/**
+ * Compact money for axes: $0.25, $2.50, $900, $1.5K, $20K. Whole dollars drop
+ * the cents; fractional ticks keep them so small scales stay distinct.
+ */
 export function moneyAxis(n: number): string {
   if (n >= 1000) {
-    const k = n / 1000
-    return `$${Number.isInteger(k) ? k : k.toFixed(1)}K`
+    const k = Number((n / 1000).toFixed(2))
+    return `$${k}K`
   }
-  return `$${Math.round(n)}`
+  const r = Number(n.toFixed(6))
+  if (Number.isInteger(r)) return `$${r}`
+  return `$${r.toFixed(centsDigits(r))}`
+}
+
+const DATE_FMT = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
+
+/** Calendar date on the dashboard's UTC day: 'Dec 2, 2026'. */
+export function utcDate(d: Date | string | number): string {
+  const date = d instanceof Date ? d : new Date(d)
+  if (Number.isNaN(date.getTime())) return 'Unknown'
+  return DATE_FMT.format(date)
 }
 
 export function int(n: number): string {

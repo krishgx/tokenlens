@@ -1,8 +1,9 @@
 'use client'
 import { useState } from 'react'
 import { IconDownload } from '@tabler/icons-react'
-import { trpc } from '../../../../trpc/client.ts'
 import { SampleBadge, Section } from '../../../../components/ledger/primitives.tsx'
+import { int } from '../../../../components/ledger/format.ts'
+import { downloadRequestLogsCsv, type RequestLogDownload } from '../../../../lib/downloadRequestLogs.ts'
 import { LedgerRow, RowNote } from '../settings/LedgerRow.tsx'
 
 const NOT_WIRED = 'Not available yet. This export is not connected to the backend.'
@@ -15,39 +16,21 @@ export default function ExportPage() {
   const [reportPeriod, setReportPeriod] = useState('this_month')
   const [webhookUrl, setWebhookUrl] = useState('')
   const [exporting, setExporting] = useState(false)
-
-  // Real export: download CSV from existing request logs
-  const logsQuery = trpc.cost.getRequestLogs.useQuery(
-    { days: Number(logDays), limit: 10000, offset: 0 },
-    { enabled: false }
-  )
-  const { refetch: fetchLogs } = logsQuery
+  const [exportError, setExportError] = useState<string | null>(null)
+  const [exported, setExported] = useState<(RequestLogDownload & { days: string }) | null>(null)
 
   async function downloadLogsCsv() {
     setExporting(true)
-    const result = await fetchLogs()
-    const rows = result.data?.rows ?? []
-    if (rows.length === 0) {
+    setExportError(null)
+    setExported(null)
+    try {
+      setExported({ ...(await downloadRequestLogsCsv({ days: Number(logDays) })), days: logDays })
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : 'The export failed. Try again in a moment.')
+    } finally {
       setExporting(false)
-      return
     }
-    const headers = ['requestId', 'provider', 'model', 'tokensIn', 'tokensOut', 'costUsd', 'latencyMs', 'statusCode', 'envTag', 'userIdTag', 'createdAt']
-    const csv = [
-      headers.join(','),
-      ...rows.map((r) => headers.map((h) => JSON.stringify((r as Record<string, unknown>)[h] ?? '')).join(',')),
-    ].join('\n')
-    const blob = new Blob([csv], { type: 'text/csv' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `tokenlens-logs-${logDays}d.csv`
-    a.click()
-    URL.revokeObjectURL(url)
-    setExporting(false)
   }
-
-  const exportedEmpty =
-    !exporting && logsQuery.isFetched && logsQuery.isSuccess && (logsQuery.data?.rows.length ?? 0) === 0
 
   return (
     <div className="lg" style={{ maxWidth: 1080 }}>
@@ -70,7 +53,11 @@ export default function ExportPage() {
               className="tl-select"
               style={SELECT_STYLE}
               value={logDays}
-              onChange={(e) => setLogDays(e.target.value)}
+              onChange={(e) => {
+                setLogDays(e.target.value)
+                setExported(null)
+                setExportError(null)
+              }}
             >
               <option value="7">Last 7 days</option>
               <option value="30">Last 30 days</option>
@@ -82,17 +69,22 @@ export default function ExportPage() {
               data-variant="primary"
               onClick={() => void downloadLogsCsv()}
               disabled={exporting}
+              aria-busy={exporting}
             >
               <IconDownload size={14} stroke={1.8} aria-hidden />
               {exporting ? 'Preparing…' : 'Export CSV'}
             </button>
           </div>
-          {exporting && <RowNote tone="muted">Fetching requests. Large ranges can take a few seconds.</RowNote>}
-          {!exporting && logsQuery.isError && (
-            <RowNote tone="err">The export failed. Try again, or pick a shorter range.</RowNote>
-          )}
-          {exportedEmpty && (
-            <RowNote tone="muted">No requests in the last {logDays} days, so there is nothing to download.</RowNote>
+          {exporting && <RowNote tone="muted">Preparing the file. Large ranges can take a few seconds.</RowNote>}
+          {!exporting && exportError && <RowNote tone="err">{exportError}</RowNote>}
+          {!exporting && exported && (
+            <RowNote tone="muted">
+              {exported.truncated
+                ? `The file holds the newest ${int(exported.rows)} of ${int(exported.matching)} requests. Pick a shorter range to export the rest.`
+                : exported.rows === 0
+                  ? `No requests in the last ${exported.days} days, so the file has only column headers.`
+                  : `Downloaded ${int(exported.rows)} ${exported.rows === 1 ? 'request' : 'requests'} from the last ${exported.days} days.`}
+            </RowNote>
           )}
         </LedgerRow>
       </Section>

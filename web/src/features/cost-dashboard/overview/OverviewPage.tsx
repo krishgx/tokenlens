@@ -11,6 +11,8 @@ import {
   IconTrendingUp,
 } from '@tabler/icons-react'
 import { trpc } from '../../../trpc/client.ts'
+import { gatewayBaseUrl } from '../../../lib/gatewayUrl.ts'
+import { VIRTUAL_KEY_PLACEHOLDER } from '../../../lib/virtualKeyToken.ts'
 import { useWorkspace } from '../../../providers/WorkspaceProvider.tsx'
 import { Segmented } from '../../../components/ui/Segmented.tsx'
 import { BurnChart, type Projection } from '../../../components/ledger/BurnChart.tsx'
@@ -132,7 +134,7 @@ export function OverviewPage() {
         tone: 'bad',
         text: `${k.keyName} reached its ${money(k.cap, 0)} monthly cap. New requests on this key are blocked.`,
         meta: `${money(k.spend)} spent`,
-        href: '/dashboard/budget',
+        href: `/dashboard/budget?key=${encodeURIComponent(k.keyId)}`,
         action: 'Raise cap',
       })
     }
@@ -143,7 +145,7 @@ export function OverviewPage() {
         tone: 'warn',
         text: `${k.keyName} is at ${Math.round(k.percentage)}% of its ${money(k.cap, 0)} cap with ${month.daysInMonth - month.dayOfMonth} days left.`,
         meta: hit ? `hits cap ~${shortDay(hit)}` : 'on pace to stay under',
-        href: '/dashboard/budget',
+        href: `/dashboard/budget?key=${encodeURIComponent(k.keyId)}`,
         action: 'Review key',
       })
     }
@@ -163,7 +165,8 @@ export function OverviewPage() {
         tone: 'bad',
         text: `${int(stats.blockedCount)} ${stats.blockedCount === 1 ? 'request was' : 'requests were'} blocked by a budget cap in the last ${days} days.`,
         meta: 'nothing billed',
-        href: '/dashboard/logs?status=blocked',
+        // Same window as the sentence, so the list shows the same count.
+        href: `/dashboard/logs?status=blocked&days=${days}`,
         action: 'View requests',
       })
     }
@@ -752,8 +755,8 @@ function FirstRun() {
           <span />
         </li>
       </ol>
-      <pre className="lg-code">{`curl $TOKENLENS_GATEWAY/v1/chat/completions \\
-  -H "Authorization: Bearer tl-vk_…" \\
+      <pre className="lg-code">{`curl ${gatewayBaseUrl()}/chat/completions \\
+  -H "Authorization: Bearer ${VIRTUAL_KEY_PLACEHOLDER}" \\
   -H "X-TL-Env: prod" -H "X-TL-Feature: chat"`}</pre>
       <p className="lg-muted" style={{ margin: 0, fontSize: 12.5 }}>
         Day boundaries are UTC ({utcIso(new Date())}).

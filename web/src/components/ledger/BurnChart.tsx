@@ -2,6 +2,7 @@
 
 import { IconAlertTriangle } from '@tabler/icons-react'
 import { moneyAxis, money, niceScale, shortDay } from './format.ts'
+import { XAxis } from './primitives.tsx'
 
 export type Projection = { mid: number; low: number; high: number; ratePerDay: number }
 
@@ -46,12 +47,14 @@ export function BurnChart({
   const END_LABEL_W = 56
   const coneRise = Math.max(0, y(mtd) - y(projection.low))
   const coneRunPct = D > 1 ? ((D - 1 - today) / (D - 1)) * 100 : 0
-  const endLabelTop =
-    coneRunPct > 0
-      ? `min(${H - 40}px, calc(${(y(projection.low) + 4).toFixed(1)}px + ${END_LABEL_W}px * tan(atan2(${coneRise.toFixed(1)}px, ${coneRunPct.toFixed(2)}cqw))))`
-      : Math.min(H - 40, y(projection.low) + 4)
-  const pace = cap ? `M0 ${y(cap / D).toFixed(1)} L1000 ${y(cap).toFixed(1)}` : null
   const capY = cap ? y(cap) : null
+  const endLabelBase = y(projection.low) + 4
+  const endLabelSloped = `calc(${endLabelBase.toFixed(1)}px + ${END_LABEL_W}px * tan(atan2(${coneRise.toFixed(1)}px, ${coneRunPct.toFixed(2)}cqw)))`
+  // If the label would straddle the cap line, drop it just below the line instead.
+  const END_LABEL_H = 34
+  const straddlesCap = capY != null && endLabelBase < capY + 2 && endLabelBase + END_LABEL_H + 14 > capY
+  const endLabelTop = `min(${H - 40}px, ${straddlesCap ? `max(${endLabelSloped}, ${((capY ?? 0) + 5).toFixed(1)}px)` : endLabelSloped})`
+  const pace = cap ? `M0 ${y(cap / D).toFixed(1)} L1000 ${y(cap).toFixed(1)}` : null
   const ticks = scaleTicks.filter((t) => t > 0)
 
   // Milestones: where the running total crossed each quarter of the cap, and
@@ -168,7 +171,7 @@ export function BurnChart({
             Today · {money(mtd, 0)}
           </span>
           {today < D - 1 && (
-            <span className="lg-ann lg-num" style={{ right: 0, top: endLabelTop, textAlign: 'right', color: 'var(--t1)', fontWeight: 500 }}>
+            <span className="lg-ann lg-ann-solid lg-num" style={{ right: 0, top: endLabelTop, textAlign: 'right', color: 'var(--t1)', fontWeight: 500 }}>
               {money(projection.mid, 0)}
               <br />
               <span className="lg-muted" style={{ fontWeight: 400 }}>
@@ -198,11 +201,7 @@ export function BurnChart({
               )
             })}
           </div>
-          <div className="lg-xaxis lg-num">
-            {xLabels.map((i) => (
-              <span key={i}>{shortDay(dates[i] ?? '')}</span>
-            ))}
-          </div>
+          <XAxis labels={xLabels.map((i) => ({ at: (i + 0.5) / D, text: shortDay(dates[i] ?? '') }))} />
         </div>
       </div>
     </figure>

@@ -183,3 +183,35 @@ export function Empty({ title, children, action }: { title: string; children?: R
     </div>
   )
 }
+
+/**
+ * Which marks get a label: all of them when there are only a few, otherwise
+ * first, last and three spread between, with no repeats.
+ */
+export function axisLabelIndexes(count: number): number[] {
+  if (count <= 0) return []
+  if (count <= 7) return Array.from({ length: count }, (_, i) => i)
+  const last = count - 1
+  const picks = [0, Math.round(last / 4), Math.round(last / 2), Math.round((last * 3) / 4), last]
+  return [...new Set(picks)]
+}
+
+/**
+ * Labels under a chart, each centred on the mark it names. `at` is the centre of
+ * that mark as a fraction of the plot width. Labels near either edge hug the
+ * edge so they never spill outside the plot.
+ */
+export function XAxis({ labels }: { labels: { at: number; text: string }[] }) {
+  return (
+    <div className="lg-xaxis lg-num">
+      {labels.map((l) => (
+        <span
+          key={`${l.at}-${l.text}`}
+          style={{ ['--at' as string]: `${l.at * 100}%`, textAlign: l.at < 0.04 ? 'left' : l.at > 0.96 ? 'right' : 'center' }}
+        >
+          {l.text}
+        </span>
+      ))}
+    </div>
+  )
+}
