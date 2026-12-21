@@ -21,7 +21,7 @@ mock.module('@tokenlens/shared/pricingRepo', () => ({
 }))
 
 mock.module('@tokenlens/shared/clickhouse/writer', () => ({
-  clickhouseWriter: { add: mockAdd, flush: mock(async () => {}) },
+  clickhouseWriter: { add: mockAdd, flush: mock(async () => {}), close: mock(async () => {}) },
 }))
 
 mock.module('@tokenlens/shared/services/budgetService', () => ({
@@ -90,6 +90,18 @@ describe('processIngestionJob', () => {
     expect(row.tokens_out).toBe(500)
   })
 
+  test('created_at is converted from ISO to ClickHouse DateTime64 format (UTC, ms)', async () => {
+    await processIngestionJob(makeJob({ createdAt: '2026-12-02T21:57:00.123Z' }))
+
+    const row = mockAdd.mock.calls[0]?.[0] as RequestLogRow
+    expect(row.created_at).toBe('2026-12-02 21:57:00.123')
+  })
+
+  test('unparseable createdAt fails the job instead of writing a bad row', async () => {
+    await expect(processIngestionJob(makeJob({ createdAt: 'not-a-date' }))).rejects.toThrow()
+    expect(mockAdd.mock.calls).toHaveLength(0)
+  })
+
   test('cost_usd in row matches calculateCost return value', async () => {
     await processIngestionJob(makeJob({ tokensIn: 1000, tokensOut: 500 }))
 
@@ -135,5 +147,24 @@ describe('processIngestionJob', () => {
   test('spend counters keyed by RAW virtual key id, not the hash', async () => {
     await processIngestionJob(makeJob())
     expect(mockAdjustSpend.mock.calls[0]?.[0]).toBe('tl-vk-111')
+  })
+
+  test('blocked request (429, no usage, gateway already refunded) → row with zero cost, net-zero spend', async () => {
+    await processIngestionJob(makeJob({ statusCode: 429, tokensIn: 0, tokensOut: 0, reservedCostUsd: 0 }))
+
+    const row = mockAdd.mock.calls[0]?.[0] as RequestLogRow
+    expect(row.status_code).toBe(429)
+    expect(row.cost_usd).toBe(0)
+    expect(mockAdjustSpend.mock.calls[0]?.[2] ?? 0).toBe(0)
+  })
+
+  test('mid-stream failure carrying a reservation → reservation released exactly once', async () => {
+    await processIngestionJob(makeJob({ statusCode: 502, tokensIn: 0, tokensOut: 0, reservedCostUsd: 0.01 }))
+
+    const row = mockAdd.mock.calls[0]?.[0] as RequestLogRow
+    expect(row.status_code).toBe(502)
+    expect(row.cost_usd).toBe(0)
+    expect(mockAdjustSpend.mock.calls).toHaveLength(1)
+    expect(mockAdjustSpend.mock.calls[0]?.[2]).toBeCloseTo(-0.01, 12)
   })
 })

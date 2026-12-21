@@ -2,6 +2,7 @@ import type { Job } from 'bullmq'
 import { findByPattern } from '@tokenlens/shared/pricingRepo'
 import { calculateCost } from '@tokenlens/shared'
 import { clickhouseWriter } from '@tokenlens/shared/clickhouse/writer'
+import { toClickhouseDateTime64 } from '@tokenlens/shared/clickhouse/timestamp'
 import { adjustSpend } from '@tokenlens/shared/services/budgetService'
 import { hashVirtualKeyId } from '@tokenlens/shared/keyVault'
 import { ingestionJobSchema, type IngestionJobData } from '@tokenlens/shared/queues/types'
@@ -29,7 +30,8 @@ export async function processIngestionJob(job: Job<IngestionJobData>): Promise<v
     cost_usd: costUsd,
     latency_ms: data.latencyMs,
     status_code: data.statusCode,
-    created_at: data.createdAt,
+    // Queue payload stays ISO 8601; ClickHouse DateTime64 needs its own format.
+    created_at: toClickhouseDateTime64(data.createdAt),
   })
 
   try {

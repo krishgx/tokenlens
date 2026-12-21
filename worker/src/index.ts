@@ -50,7 +50,8 @@ process.on('SIGTERM', async () => {
   await ingestionWorker.close()
   await alertWorker.close()
   await anomalyWorker.close()
-  await clickhouseWriter.flush()
+  // Write every buffered request log (with bounded retries) before exiting.
+  await clickhouseWriter.close()
   process.exit(0)
 })
 
