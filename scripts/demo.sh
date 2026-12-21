@@ -72,7 +72,7 @@ bun_with_env() {
 pg_query() {
   local sql=$1
   shift
-  docker exec "$PG_CONTAINER" psql -U "$PG_USER" -d "$PG_DB" -v ON_ERROR_STOP=1 ${@+"$@"} -tAc "$sql" 2>/dev/null
+  printf '%s\n' "$sql" | docker exec -i "$PG_CONTAINER" psql -U "$PG_USER" -d "$PG_DB" -v ON_ERROR_STOP=1 ${@+"$@"} -tA 2>/dev/null
 }
 
 web_ok() { [ "$(curl -s -o /dev/null -m 5 -w '%{http_code}' "http://localhost:$WEB_PORT/login")" = "200" ]; }
