@@ -8,7 +8,7 @@ import { ThemeScript } from '../../components/ThemeScript.tsx'
 import { ThemeProvider } from '../../providers/ThemeProvider.tsx'
 
 export default async function DashboardLayout({ children }: { children: React.ReactNode }) {
-  const { workspace, session } = await requireWorkspace()
+  const { workspace, role, session } = await requireWorkspace()
   const name = session.user.name ?? null
   const email = session.user.email
   const firstName = name?.split(' ')[0] || email.split('@')[0] || 'there'
@@ -27,7 +27,7 @@ export default async function DashboardLayout({ children }: { children: React.Re
       <NuqsAdapter>
         <TRPCProvider>
           <ThemeProvider>
-            <WorkspaceProvider workspace={workspace} user={{ name, email, firstName, initials }}>
+            <WorkspaceProvider workspace={workspace} role={role} user={{ name, email, firstName, initials }}>
               <DashboardShell>{children}</DashboardShell>
             </WorkspaceProvider>
           </ThemeProvider>

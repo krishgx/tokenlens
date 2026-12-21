@@ -1,7 +1,9 @@
-import { redirect } from 'next/navigation'
-import { findByToken, accept } from '@tokenlens/shared/inviteRepo'
+import { findByToken } from '@tokenlens/shared/inviteRepo'
+import { findById } from '@tokenlens/shared/workspaceRepo'
+import type { WorkspaceRole } from '@tokenlens/shared'
 import { getSession } from '../../../lib/session.ts'
 import { TokenLensLogo } from '../../../components/TokenLensLogo.tsx'
+import { AcceptInviteCard } from './AcceptInviteCard.tsx'
 
 function InviteErrorPage({ message }: { message: string }) {
   return (
@@ -75,14 +77,17 @@ function InviteErrorPage({ message }: { message: string }) {
   )
 }
 
+/** Branded invite card. Shows the log-in / create-account choice unless `children` replaces the card body. */
 function InviteLandingPage({
   token,
   email,
   workspaceName,
+  children,
 }: {
   token: string
   email: string
   workspaceName?: string
+  children?: React.ReactNode
 }) {
   return (
     <div
@@ -141,6 +146,8 @@ function InviteLandingPage({
             boxShadow: '0 2px 12px rgba(0,0,0,.04)',
           }}
         >
+          {children ?? (
+          <>
           {/* Logo icon */}
           <div
             style={{
@@ -227,6 +234,8 @@ function InviteLandingPage({
               Create account
             </a>
           </div>
+          </>
+          )}
         </div>
       </div>
     </div>
@@ -246,30 +255,38 @@ export default async function InvitePage({
     return <InviteErrorPage message="This invite is invalid or has expired." />
   }
 
-  const session = await getSession()
+  const [session, workspace] = await Promise.all([getSession(), findById(invite.workspace_id)])
+  if (!workspace) {
+    return <InviteErrorPage message="This invite is invalid or has expired." />
+  }
 
   if (!session) {
     return (
       <InviteLandingPage
         token={token}
         email={invite.email}
+        workspaceName={workspace.name}
       />
     )
   }
 
-  // The token alone must not grant membership — the invite was addressed to a
-  // specific email, so the logged-in account has to match it.
+  // The token alone must not grant membership: the invite was addressed to a
+  // specific email, so the logged-in account has to match it. The accept
+  // action re-checks this; rendering this page never changes anything.
   if (session.user.email.toLowerCase() !== invite.email.toLowerCase()) {
     return (
       <InviteErrorPage message="This invite was sent to a different email address. Log in with the invited account to accept it." />
     )
   }
 
-  try {
-    await accept(token, session.user.id)
-  } catch {
-    return <InviteErrorPage message="This invite is invalid or has expired." />
-  }
-
-  redirect('/dashboard')
+  return (
+    <InviteLandingPage token={token} email={invite.email}>
+      <AcceptInviteCard
+        token={token}
+        workspaceName={workspace.name}
+        role={invite.role as WorkspaceRole}
+        email={session.user.email}
+      />
+    </InviteLandingPage>
+  )
 }

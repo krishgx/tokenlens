@@ -1,6 +1,9 @@
 import { describe, test, expect, mock, beforeEach } from 'bun:test'
 
-mock.module('next/headers', () => ({ headers: mock(() => new Map()) }))
+mock.module('next/headers', () => ({
+  headers: mock(() => new Map()),
+  cookies: mock(async () => ({ get: () => undefined, set: () => {} })),
+}))
 mock.module('next/navigation', () => ({
   redirect: mock((url: string) => { throw new Error(`redirect:${url}`) }),
 }))
@@ -13,6 +16,7 @@ mock.module('@tokenlens/shared/workspaceRepo', () => ({
   findByStripeSubId: mockFindByStripeSubId,
   findById: mock(async () => null),
   findByUserId: mock(async () => null),
+  listMembershipsForUser: mock(async () => []),
   getBudgetCap: mock(async () => null),
   invalidateBudgetCapCache: mock(async () => {}),
   listAllWorkspaceIds: mock(async () => []),

@@ -4,8 +4,7 @@ import { protectedAdminProcedure, router } from '../trpc.ts'
 import * as inviteRepo from '@tokenlens/shared/inviteRepo'
 import { findById } from '@tokenlens/shared/workspaceRepo'
 import * as workspaceMemberRepo from '@tokenlens/shared/workspaceMemberRepo'
-import { sendInviteEmail } from '../../../lib/inviteEmail.ts'
-import { env } from '../../../env.ts'
+import { buildInviteUrl, isInviteEmailConfigured, sendInviteEmail } from '../../../lib/inviteEmail.ts'
 
 export const inviteRouter = router({
   sendInvite: protectedAdminProcedure
@@ -40,29 +39,43 @@ export const inviteRouter = router({
         email: input.email,
         role: input.role,
       })
+      const inviteUrl = buildInviteUrl(invite.token)
 
-      try {
-        await sendInviteEmail({
-          toEmail: input.email,
-          inviterName: ctx.session.user.name ?? ctx.session.user.email,
-          workspaceName: workspace.name,
-          role: input.role,
-          inviteUrl: `${env.BETTER_AUTH_URL}/invite/${invite.token}`,
-        })
-      } catch {
-        await inviteRepo.revoke(invite.id, ctx.workspaceId)
-        throw new TRPCError({
-          code: 'INTERNAL_SERVER_ERROR',
-          message: 'Failed to send invite email',
-        })
+      // The invite stands on its own: the admin always gets the link to share,
+      // and email is a best-effort extra that never undoes the invite.
+      let emailSent = false
+      if (isInviteEmailConfigured()) {
+        try {
+          await sendInviteEmail({
+            toEmail: input.email,
+            inviterName: ctx.session.user.name || ctx.session.user.email,
+            workspaceName: workspace.name,
+            role: input.role,
+            inviteUrl,
+          })
+          emailSent = true
+        } catch (err) {
+          console.error(
+            `[invite] email delivery failed for invite ${invite.id}:`,
+            err instanceof Error ? err.message : err,
+          )
+        }
       }
 
-      return { success: true, email: input.email }
+      return { success: true, email: input.email, inviteUrl, emailSent }
     }),
 
-  listPendingInvites: protectedAdminProcedure.query(({ ctx }) =>
-    inviteRepo.listPending(ctx.workspaceId),
-  ),
+  listPendingInvites: protectedAdminProcedure.query(async ({ ctx }) => {
+    const pending = await inviteRepo.listPending(ctx.workspaceId)
+    return pending.map((inv) => ({
+      id: inv.id,
+      email: inv.email,
+      role: inv.role,
+      expires_at: inv.expires_at,
+      created_at: inv.created_at,
+      inviteUrl: buildInviteUrl(inv.token),
+    }))
+  }),
 
   revokeInvite: protectedAdminProcedure
     .input(z.object({ id: z.string().uuid() }))

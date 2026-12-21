@@ -50,7 +50,7 @@ export const auth = betterAuth({
     user: {
       create: {
         after: async (user) => {
-          await createWithAdmin(user.id, user.email)
+          await createWithAdmin(user.id, user.email, user.name)
         },
       },
     },

@@ -1,7 +1,7 @@
 import { env } from '../env.ts'
 import type { WorkspaceRole } from '@tokenlens/shared'
 
-// inviterName and workspaceName are user-controlled — escape them so a crafted
+// inviterName and workspaceName are user-controlled, so escape them so a crafted
 // profile or workspace name can't inject markup into email sent from our domain.
 function escapeHtml(s: string): string {
   return s
@@ -40,6 +40,16 @@ function buildInviteEmailHtml(opts: {
 </html>`
 }
 
+/** The public link an invitee opens to accept. Also shown to admins so they can share it by hand. */
+export function buildInviteUrl(token: string): string {
+  return `${env.BETTER_AUTH_URL.replace(/\/+$/, '')}/invite/${encodeURIComponent(token)}`
+}
+
+/** Email delivery is optional: without a Resend key, invites are shared by link only. */
+export function isInviteEmailConfigured(): boolean {
+  return Boolean(env.RESEND_API_KEY?.trim())
+}
+
 export async function sendInviteEmail(opts: {
   toEmail: string
   inviterName: string
@@ -47,10 +57,13 @@ export async function sendInviteEmail(opts: {
   role: WorkspaceRole
   inviteUrl: string
 }): Promise<void> {
+  const apiKey = env.RESEND_API_KEY?.trim()
+  if (!apiKey) throw new Error('Invite email is not configured: RESEND_API_KEY is not set')
+
   const res = await fetch('https://api.resend.com/emails', {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${env.RESEND_API_KEY ?? ''}`,
+      Authorization: `Bearer ${apiKey}`,
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({

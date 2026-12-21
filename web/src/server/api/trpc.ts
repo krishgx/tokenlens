@@ -1,7 +1,5 @@
 import { initTRPC, TRPCError } from '@trpc/server'
-import { getSession } from '../../lib/session.ts'
-import { findByUserId } from '@tokenlens/shared/workspaceRepo'
-import * as workspaceMemberRepo from '@tokenlens/shared/workspaceMemberRepo'
+import { getSession, resolveWorkspaceForUser } from '../../lib/session.ts'
 import type { Session } from '../../lib/auth.ts'
 import type { WorkspaceRole } from '@tokenlens/shared'
 import { hasMinimumRole } from '@tokenlens/shared'
@@ -12,14 +10,18 @@ type Context = {
   userRole: WorkspaceRole | null
 }
 
+// workspaceId and userRole always describe the ACTIVE workspace, resolved by
+// the same function the dashboard pages use, so every role check below applies
+// to the workspace the request actually acts in.
 export async function createContext(): Promise<Context> {
   const session = await getSession()
   if (!session) return { session: null, workspaceId: null, userRole: null }
-  const workspace = await findByUserId(session.user.id)
-  const userRole = workspace
-    ? await workspaceMemberRepo.getRoleForUser(workspace.id, session.user.id)
-    : null
-  return { session, workspaceId: workspace?.id ?? null, userRole }
+  const membership = await resolveWorkspaceForUser(session.user.id)
+  return {
+    session,
+    workspaceId: membership?.workspace.id ?? null,
+    userRole: membership?.role ?? null,
+  }
 }
 
 // Mask internals: unknown errors surface as INTERNAL_SERVER_ERROR with the

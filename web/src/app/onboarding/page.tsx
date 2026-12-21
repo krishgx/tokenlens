@@ -3,6 +3,8 @@ import { useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { TokenLensLogo } from '../../components/TokenLensLogo.tsx'
+import { gatewayBaseUrl } from '../../lib/gatewayUrl.ts'
+import { VIRTUAL_KEY_PLACEHOLDER } from '../../lib/virtualKeyToken.ts'
 
 type Step = 1 | 2 | 3 | 4 | 5 | 6
 
@@ -148,8 +150,8 @@ export default function OnboardingPage() {
               <span style={{ color: '#6A6A7A' }}>{'// Before'}</span><br />
               baseURL: <span style={{ color: '#80CBC4' }}>"https://api.openai.com/v1"</span><br /><br />
               <span style={{ color: '#6A6A7A' }}>{'// After — that\'s it'}</span><br />
-              baseURL: <span style={{ color: '#80CBC4' }}>"https://gateway.tokenlens.ai/v1"</span><br />
-              headers: {'{ '}<span style={{ color: '#B39DDB' }}>Authorization</span>: <span style={{ color: '#80CBC4' }}>"Bearer tl-vk-your-key"</span> {'}'}
+              baseURL: <span style={{ color: '#80CBC4' }}>"{gatewayBaseUrl()}"</span><br />
+              headers: {'{ '}<span style={{ color: '#B39DDB' }}>Authorization</span>: <span style={{ color: '#80CBC4' }}>"Bearer {VIRTUAL_KEY_PLACEHOLDER}"</span> {'}'}
             </div>
             <div style={{ background: '#F6F2FD', border: '1px solid #D4CBFF', borderRadius: 10, padding: '14px 16px', fontSize: 12, color: '#474553', lineHeight: 1.6 }}>
               <strong style={{ color: '#5A4EC7' }}>Your real API key is never exposed.</strong> TokenLens decrypts it server-side and forwards the request. Your developers only see virtual keys.

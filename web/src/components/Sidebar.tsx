@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import Link from 'next/link'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { useWorkspace } from '../providers/WorkspaceProvider.tsx'
@@ -20,8 +20,11 @@ import {
   IconAdjustmentsHorizontal,
   IconSearch,
   IconLogout,
+  IconSelector,
+  IconCheck,
 } from '@tabler/icons-react'
 import { signOut } from '../lib/auth-client.ts'
+import { trpc } from '../trpc/client.ts'
 
 type NavItem = { href: string; label: string; icon: React.ReactNode }
 type NavSection = { title: string; items: NavItem[] }
@@ -60,6 +63,183 @@ const SECTIONS: NavSection[] = [
     ],
   },
 ]
+
+function workspaceInitial(name: string): string {
+  return name.trim().charAt(0).toUpperCase() || 'W'
+}
+
+const ROLE_LABEL: Record<string, string> = { admin: 'Admin', member: 'Member', viewer: 'Viewer' }
+
+/**
+ * The workspace block at the top of the sidebar. With one workspace it is a
+ * static label; with several it opens a menu to switch, which reloads the
+ * dashboard so every query refetches against the new workspace.
+ */
+function WorkspaceSwitcher({ activeName }: { activeName: string }) {
+  const listQ = trpc.workspace.listMine.useQuery(undefined, { staleTime: 60_000 })
+  const switchM = trpc.workspace.switch.useMutation()
+  const [open, setOpen] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const rootRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([])
+  const menuId = useId()
+
+  const workspaces = listQ.data ?? []
+  const switchable = workspaces.length > 1
+  const busy = switchM.isPending || switchM.isSuccess
+
+  const close = useCallback((restoreFocus: boolean) => {
+    setOpen(false)
+    if (restoreFocus) triggerRef.current?.focus()
+  }, [])
+
+  // Focus the active workspace when the menu opens.
+  useEffect(() => {
+    if (!open) return
+    const activeIdx = Math.max(0, workspaces.findIndex((w) => w.active))
+    itemRefs.current[activeIdx]?.focus()
+    // Only on open: re-running when the list refetches would steal focus.
+  }, [open])
+
+  useEffect(() => {
+    if (!open) return
+    function onPointerDown(e: PointerEvent) {
+      if (!rootRef.current?.contains(e.target as Node)) close(false)
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    return () => document.removeEventListener('pointerdown', onPointerDown)
+  }, [open, close])
+
+  const content = (
+    <>
+      <span className="dash-ws-mark" aria-hidden>
+        {workspaceInitial(activeName)}
+      </span>
+      <span className="dash-ws-meta">
+        <strong>{activeName}</strong>
+        <span>Workspace</span>
+      </span>
+    </>
+  )
+
+  if (!switchable) {
+    return (
+      <div className="dash-ws" title={activeName}>
+        {content}
+      </div>
+    )
+  }
+
+  function choose(id: string, active: boolean) {
+    if (active) {
+      close(true)
+      return
+    }
+    setFailed(false)
+    switchM.mutate(
+      { workspaceId: id },
+      {
+        // Full navigation so no query or cached page from the old workspace survives.
+        onSuccess: () => window.location.assign('/dashboard'),
+        onError: () => {
+          setFailed(true)
+          itemRefs.current[workspaces.findIndex((w) => w.id === id)]?.focus()
+        },
+      },
+    )
+  }
+
+  function onMenuKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
+    const items = itemRefs.current.filter((el): el is HTMLButtonElement => el !== null)
+    const idx = items.indexOf(document.activeElement as HTMLButtonElement)
+    let next: number | null = null
+    if (e.key === 'ArrowDown') next = (idx + 1) % items.length
+    else if (e.key === 'ArrowUp') next = (idx - 1 + items.length) % items.length
+    else if (e.key === 'Home') next = 0
+    else if (e.key === 'End') next = items.length - 1
+    else if (e.key === 'Escape') {
+      e.preventDefault()
+      close(true)
+      return
+    } else if (e.key === 'Tab') {
+      // Leaving the menu closes it; focus continues to the next control.
+      setOpen(false)
+      return
+    }
+    if (next !== null) {
+      e.preventDefault()
+      items[next]?.focus()
+    }
+  }
+
+  return (
+    <div className="dash-ws-switch" ref={rootRef}>
+      <button
+        ref={triggerRef}
+        type="button"
+        className="dash-ws"
+        title={activeName}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
+        onClick={() => setOpen((v) => !v)}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowDown' && !open) {
+            e.preventDefault()
+            setOpen(true)
+          }
+        }}
+      >
+        {content}
+        <IconSelector className="dash-ws-chevron" size={15} stroke={1.7} aria-hidden />
+      </button>
+
+      {open && (
+        <div
+          id={menuId}
+          className="dash-ws-menu"
+          role="menu"
+          aria-label="Switch workspace"
+          aria-busy={busy}
+          onKeyDown={onMenuKeyDown}
+        >
+          <div className="dash-ws-menu-label" aria-hidden>
+            Workspaces
+          </div>
+          {workspaces.map((w, i) => (
+            <button
+              key={w.id}
+              ref={(el) => {
+                itemRefs.current[i] = el
+              }}
+              type="button"
+              role="menuitemradio"
+              aria-checked={w.active}
+              className="dash-ws-item"
+              disabled={busy}
+              onClick={() => choose(w.id, w.active)}
+            >
+              <span className="dash-ws-mark" aria-hidden>
+                {workspaceInitial(w.name)}
+              </span>
+              <span className="dash-ws-meta">
+                <strong>{w.name}</strong>
+                <span>{ROLE_LABEL[w.role] ?? w.role}</span>
+              </span>
+              {w.active && <IconCheck className="dash-ws-check" size={15} stroke={2} aria-hidden />}
+            </button>
+          ))}
+          {failed && (
+            <p className="dash-ws-error" role="alert">
+              Couldn&apos;t switch workspace. Try again.
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
 
 export function Sidebar() {
   const pathname = usePathname()
@@ -101,15 +281,7 @@ export function Sidebar() {
         <span>TokenLens</span>
       </div>
 
-      <div className="dash-ws" title={workspace.name}>
-        <span className="dash-ws-mark" aria-hidden>
-          {workspace.name.trim().charAt(0).toUpperCase() || 'W'}
-        </span>
-        <span className="dash-ws-meta">
-          <strong>{workspace.name}</strong>
-          <span>Workspace</span>
-        </span>
-      </div>
+      <WorkspaceSwitcher activeName={workspace.name} />
 
       <form
         className="dash-search"

@@ -3,7 +3,8 @@
 import { useState } from 'react'
 import { signIn } from '../../lib/auth-client.ts'
 
-export function GoogleButton() {
+/** `callbackURL` must already be a vetted same-origin path (see safeCallbackPath). */
+export function GoogleButton({ callbackURL = '/dashboard' }: { callbackURL?: string }) {
   const [pending, setPending] = useState(false)
 
   return (
@@ -13,7 +14,7 @@ export function GoogleButton() {
       disabled={pending}
       onClick={async () => {
         setPending(true)
-        await signIn.social({ provider: 'google', callbackURL: '/dashboard' })
+        await signIn.social({ provider: 'google', callbackURL })
         setPending(false)
       }}
     >

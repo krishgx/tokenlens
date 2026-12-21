@@ -1,8 +1,11 @@
-import { describe, test, expect, mock, beforeEach } from 'bun:test'
+import { describe, test, expect, mock, beforeEach, spyOn } from 'bun:test'
 import { TRPCError } from '@trpc/server'
 
 // Must mock server-only modules before any import that transitively loads them
-mock.module('next/headers', () => ({ headers: mock(() => new Map()) }))
+mock.module('next/headers', () => ({
+  headers: mock(() => new Map()),
+  cookies: mock(async () => ({ get: () => undefined, set: () => {} })),
+}))
 mock.module('next/navigation', () => ({
   redirect: mock((url: string) => { throw new Error(`redirect:${url}`) }),
 }))
@@ -27,6 +30,7 @@ const mockFindById = mock(async (_id: string) => ({
 
 mock.module('@tokenlens/shared/workspaceRepo', () => ({
   findByUserId: mockFindByUserId,
+  listMembershipsForUser: mock(async () => []),
   findById: mockFindById,
   getBudgetCap: mock(async () => null),
   invalidateBudgetCapCache: mock(async () => {}),
@@ -73,7 +77,10 @@ mock.module('@tokenlens/shared/inviteRepo', () => ({
 }))
 
 const mockSendInviteEmail = mock(async () => {})
+const mockIsInviteEmailConfigured = mock((): boolean => true)
 mock.module('../../../lib/inviteEmail.ts', () => ({
+  buildInviteUrl: (token: string) => `http://localhost:3000/invite/${token}`,
+  isInviteEmailConfigured: mockIsInviteEmailConfigured,
   sendInviteEmail: mockSendInviteEmail,
 }))
 
@@ -102,6 +109,8 @@ mock.module('../../../lib/session.ts', () => ({
   getSession: mock(async () => null),
   requireSession: mock(async () => null),
   requireWorkspace: mock(async () => null),
+  resolveWorkspaceForUser: mock(async () => null),
+  setActiveWorkspaceCookie: mock(async () => {}),
 }))
 
 // env mock (invite.ts imports env.ts transitively)
@@ -144,11 +153,11 @@ const makeAdminSession = (email = 'admin@example.com') => ({
   },
 })
 
-function makeCaller(email = 'admin@example.com') {
+function makeCaller(email = 'admin@example.com', userRole: 'admin' | 'member' | 'viewer' = 'admin') {
   return createCaller({
     session: makeAdminSession(email),
     workspaceId: 'ws-001',
-    userRole: 'admin',
+    userRole,
   })
 }
 
@@ -162,6 +171,7 @@ beforeEach(() => {
   mockInviteListPending.mockImplementation(async () => [])
   mockIsMemberByEmail.mockImplementation(async () => false as boolean)
   mockSendInviteEmail.mockImplementation(async () => {})
+  mockIsInviteEmailConfigured.mockImplementation(() => true)
 })
 
 describe('invite.sendInvite', () => {
@@ -193,29 +203,100 @@ describe('invite.sendInvite', () => {
     expect(mockInviteCreate.mock.calls).toHaveLength(0)
   })
 
-  test('sendInviteEmail failure revokes invite and throws INTERNAL_SERVER_ERROR', async () => {
-    mockSendInviteEmail.mockImplementation(async () => {
-      throw new Error('Resend unavailable')
-    })
+  test('existing member throws CONFLICT', async () => {
+    mockIsMemberByEmail.mockImplementation(async () => true)
     const caller = makeCaller()
     await expect(
       caller.invite.sendInvite({ email: 'other@example.com', role: 'member' }),
-    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' })
-    expect(mockInviteCreate.mock.calls).toHaveLength(1)
-    expect(mockInviteRevoke.mock.calls).toHaveLength(1)
-    const [revokedId, revokedWsId] = mockInviteRevoke.mock.calls[0] as unknown as [string, string]
-    expect(revokedId).toBe('inv-001')
-    expect(revokedWsId).toBe('ws-001')
+    ).rejects.toMatchObject({ code: 'CONFLICT', message: 'User is already a member of this workspace' })
+    expect(mockInviteCreate.mock.calls).toHaveLength(0)
   })
 
-  test('success calls inviteRepo.create and sendInviteEmail', async () => {
+  test('email failure keeps the invite and reports emailSent: false', async () => {
+    mockSendInviteEmail.mockImplementation(async () => {
+      throw new Error('Resend unavailable')
+    })
+    const errorSpy = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const caller = makeCaller()
+      const result = await caller.invite.sendInvite({ email: 'other@example.com', role: 'member' })
+      expect(result).toEqual({
+        success: true,
+        email: 'other@example.com',
+        inviteUrl: 'http://localhost:3000/invite/tok123',
+        emailSent: false,
+      })
+      expect(mockInviteCreate.mock.calls).toHaveLength(1)
+      expect(mockSendInviteEmail.mock.calls).toHaveLength(1)
+      expect(mockInviteRevoke.mock.calls).toHaveLength(0)
+    } finally {
+      errorSpy.mockRestore()
+    }
+  })
+
+  test('no email key configured: invite is created and no send is attempted', async () => {
+    mockIsInviteEmailConfigured.mockImplementation(() => false)
     const caller = makeCaller()
-    const result = await caller.invite.sendInvite({ email: 'other@example.com', role: 'member' })
-    expect(result).toMatchObject({ success: true, email: 'other@example.com' })
+    const result = await caller.invite.sendInvite({ email: 'other@example.com', role: 'viewer' })
+    expect(result).toEqual({
+      success: true,
+      email: 'other@example.com',
+      inviteUrl: 'http://localhost:3000/invite/tok123',
+      emailSent: false,
+    })
+    expect(mockInviteCreate.mock.calls).toHaveLength(1)
+    expect(mockSendInviteEmail.mock.calls).toHaveLength(0)
+  })
+
+  test('success creates the invite, sends the email and returns the link', async () => {
+    const caller = makeCaller()
+    const result = await caller.invite.sendInvite({ email: 'Other@Example.com', role: 'member' })
+    expect(result).toEqual({
+      success: true,
+      email: 'other@example.com',
+      inviteUrl: 'http://localhost:3000/invite/tok123',
+      emailSent: true,
+    })
     expect(mockInviteCreate.mock.calls).toHaveLength(1)
     expect(mockSendInviteEmail.mock.calls).toHaveLength(1)
     const emailOpts = (mockSendInviteEmail.mock.calls[0] as unknown as [Record<string, unknown>])[0]
     expect(emailOpts?.toEmail).toBe('other@example.com')
-    expect(String(emailOpts?.inviteUrl)).toContain('tok123')
+    expect(emailOpts?.inviteUrl).toBe('http://localhost:3000/invite/tok123')
+  })
+})
+
+describe('invite.listPendingInvites', () => {
+  test('returns each pending invite with its shareable link and without the raw token field', async () => {
+    const expiresAt = new Date(Date.now() + 48 * 60 * 60 * 1000)
+    mockInviteListPending.mockImplementation(async () => [
+      {
+        id: 'inv-1',
+        workspace_id: 'ws-001',
+        email: 'a@example.com',
+        role: 'viewer',
+        token: 'tok-a',
+        expires_at: expiresAt,
+        accepted_at: null,
+        created_at: null,
+      },
+    ])
+    const result = await makeCaller().invite.listPendingInvites()
+    expect(result).toEqual([
+      {
+        id: 'inv-1',
+        email: 'a@example.com',
+        role: 'viewer',
+        expires_at: expiresAt,
+        created_at: null,
+        inviteUrl: 'http://localhost:3000/invite/tok-a',
+      },
+    ])
+  })
+
+  test('non-admin is rejected with FORBIDDEN', async () => {
+    await expect(makeCaller('member@example.com', 'member').invite.listPendingInvites()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    })
+    expect(mockInviteListPending.mock.calls).toHaveLength(0)
   })
 })
